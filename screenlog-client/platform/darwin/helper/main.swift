@@ -734,6 +734,202 @@ private func runOCRDaemon(args: [String]) -> Int32 {
     return 0
 }
 
+// MARK: - Mode: --extract-frame (Hardware AVAssetImageGenerator JPEG extraction)
+
+private func runExtractFrame(args: [String]) -> Int32 {
+    guard let inPath = argValue("--input", args: args),
+          let outPath = argValue("--out", args: args) else {
+        emitJSON(["ok": false, "error": "usage: --extract-frame --input <mp4> --out <jpg> [--frame 0] [--total 1] [--quality 82] [--max-width 1920]"])
+        return 2
+    }
+    let frameIdx = max(0, Int(argValue("--frame", args: args) ?? "0") ?? 0)
+    let totalFrames = max(1, Int(argValue("--total", args: args) ?? "1") ?? 1)
+    let qualityPct = min(100, max(20, Int(argValue("--quality", args: args) ?? "82") ?? 82))
+    let maxWidth = max(320, Int(argValue("--max-width", args: args) ?? "1920") ?? 1920)
+
+    let inURL = URL(fileURLWithPath: inPath)
+    let asset = AVURLAsset(url: inURL)
+    let dur = CMTimeGetSeconds(asset.duration)
+    let clampedIdx = min(frameIdx, totalFrames - 1)
+    let targetSec: Double
+    if dur.isFinite && dur > 0 {
+        // Sample inside the frame's presentation slot so exact-time seeking lands reliably.
+        let step = dur / Double(totalFrames)
+        targetSec = min(max(0.0, dur - 0.001), (Double(clampedIdx) + 0.05) * step)
+    } else {
+        targetSec = Double(clampedIdx)
+    }
+
+    let gen = AVAssetImageGenerator(asset: asset)
+    gen.appliesPreferredTrackTransform = true
+    gen.requestedTimeToleranceBefore = CMTime(seconds: 0.25, preferredTimescale: 600)
+    gen.requestedTimeToleranceAfter = CMTime(seconds: 0.25, preferredTimescale: 600)
+    gen.maximumSize = CGSize(width: maxWidth, height: maxWidth)
+
+    let targetTime = CMTime(seconds: targetSec, preferredTimescale: 600)
+    var actualTime = CMTime.zero
+    do {
+        let cgImg = try gen.copyCGImage(at: targetTime, actualTime: &actualTime)
+        let outURL = URL(fileURLWithPath: outPath)
+        guard let dest = CGImageDestinationCreateWithURL(outURL as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
+            emitJSON(["ok": false, "error": "failed to create JPEG destination"])
+            return 1
+        }
+        let props: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: Double(qualityPct) / 100.0,
+        ]
+        CGImageDestinationAddImage(dest, cgImg, props as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else {
+            emitJSON(["ok": false, "error": "failed to finalize JPEG"])
+            return 1
+        }
+        emitJSON([
+            "ok": true,
+            "path": outPath,
+            "width": cgImg.width,
+            "height": cgImg.height,
+            "actual_sec": CMTimeGetSeconds(actualTime),
+        ])
+        return 0
+    } catch {
+        emitJSON(["ok": false, "error": "copyCGImage failed: \(error.localizedDescription)"])
+        return 1
+    }
+}
+
+// MARK: - Mode: --tray (Native NSStatusItem Menu Bar Controller)
+
+private final class TrayController: NSObject, NSMenuDelegate {
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let menu = NSMenu()
+
+    private let statusHeaderItem = NSMenuItem(title: "状态：初始化中", action: nil, keyEquivalent: "")
+    private let togglePauseItem = NSMenuItem(title: "暂停录制", action: #selector(handleTogglePause), keyEquivalent: "p")
+    private let openUIItem = NSMenuItem(title: "打开回溯", action: #selector(handleOpenUI), keyEquivalent: "o")
+    private let openSettingsItem = NSMenuItem(title: "设置…", action: #selector(handleOpenSettings), keyEquivalent: ",")
+    private let autostartItem = NSMenuItem(title: "开机自启", action: #selector(handleToggleAutostart), keyEquivalent: "")
+    private let quitItem = NSMenuItem(title: "退出 ScreenLog", action: #selector(handleQuit), keyEquivalent: "q")
+
+    private var running = false
+    private var paused = false
+    private var autostart = false
+
+    func start() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+
+        statusHeaderItem.isEnabled = false
+        togglePauseItem.target = self
+        openUIItem.target = self
+        openSettingsItem.target = self
+        autostartItem.target = self
+        quitItem.target = self
+
+        menu.delegate = self
+        menu.addItem(statusHeaderItem)
+        menu.addItem(togglePauseItem)
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(openUIItem)
+        menu.addItem(openSettingsItem)
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(autostartItem)
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(quitItem)
+
+        statusItem.menu = menu
+        applyIconAndLabels(statusText: "状态：启动中")
+
+        startStdinReader()
+        emitJSON(["event": "ready"])
+        app.run()
+    }
+
+    private func applyIconAndLabels(statusText: String?) {
+        if let txt = statusText, !txt.isEmpty {
+            statusHeaderItem.title = txt
+        }
+        if !running {
+            togglePauseItem.title = "开始录制"
+            togglePauseItem.isEnabled = true
+        } else if paused {
+            togglePauseItem.title = "开始录制"
+            togglePauseItem.isEnabled = true
+        } else {
+            togglePauseItem.title = "暂停录制"
+            togglePauseItem.isEnabled = true
+        }
+        autostartItem.state = autostart ? .on : .off
+
+        if let button = statusItem.button {
+            let symbolName = (running && !paused) ? "record.circle.fill" : "pause.circle"
+            let desc = (running && !paused) ? "ScreenLog 录制中" : "ScreenLog 已暂停"
+            if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: desc) {
+                img.isTemplate = true
+                button.image = img
+                button.title = ""
+            } else {
+                button.image = nil
+                button.title = (running && !paused) ? "SL●" : "SL"
+            }
+            button.toolTip = statusHeaderItem.title
+        }
+    }
+
+    private func startStdinReader() {
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            while let line = readLine(strippingNewline: true) {
+                guard let data = line.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any],
+                      let cmd = obj["cmd"] as? String else {
+                    continue
+                }
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    switch cmd {
+                    case "state":
+                        if let r = obj["running"] as? Bool { self.running = r }
+                        if let p = obj["paused"] as? Bool { self.paused = p }
+                        if let a = obj["autostart"] as? Bool { self.autostart = a }
+                        let txt = obj["status_text"] as? String
+                        self.applyIconAndLabels(statusText: txt)
+                    case "quit":
+                        NSApplication.shared.terminate(nil)
+                    default:
+                        break
+                    }
+                }
+            }
+            // Parent closed stdin — exit cleanly.
+            DispatchQueue.main.async {
+                NSApplication.shared.terminate(nil)
+            }
+        }
+    }
+
+    @objc private func handleTogglePause() {
+        emitJSON(["event": "action", "action": "toggle_pause"])
+    }
+
+    @objc private func handleOpenUI() {
+        emitJSON(["event": "action", "action": "open_ui"])
+    }
+
+    @objc private func handleOpenSettings() {
+        emitJSON(["event": "action", "action": "open_settings"])
+    }
+
+    @objc private func handleToggleAutostart() {
+        emitJSON(["event": "action", "action": "toggle_autostart"])
+    }
+
+    @objc private func handleQuit() {
+        emitJSON(["event": "action", "action": "quit"])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            NSApplication.shared.terminate(nil)
+        }
+    }
+}
+
 // MARK: - Entrypoint
 
 let cliArgs = CommandLine.arguments
@@ -742,8 +938,14 @@ if cliArgs.contains("--check-permission") {
     exit(0)
 } else if cliArgs.contains("--encode") {
     exit(runEncode(args: cliArgs))
+} else if cliArgs.contains("--extract-frame") {
+    exit(runExtractFrame(args: cliArgs))
 } else if cliArgs.contains("--ocr") {
     exit(runOCRDaemon(args: cliArgs))
+} else if cliArgs.contains("--tray") {
+    let tray = TrayController()
+    tray.start()
+    exit(0)
 } else if cliArgs.contains("--capture") {
     let fps = Double(argValue("--fps", args: cliArgs) ?? "1.0") ?? 1.0
     let displayID = Int(argValue("--display-id", args: cliArgs) ?? "1") ?? 1
@@ -751,6 +953,6 @@ if cliArgs.contains("--check-permission") {
     let daemon = CaptureDaemon(fps: fps, displayID: displayID, stagingDir: stagingDir)
     exit(daemon.run())
 } else {
-    emitError("usage: screenlog-darwin-helper <--check-permission|--encode|--ocr|--capture>")
+    emitError("usage: screenlog-darwin-helper <--check-permission|--encode|--extract-frame|--ocr|--tray|--capture>")
     exit(2)
 }

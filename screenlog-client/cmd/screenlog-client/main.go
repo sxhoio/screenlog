@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"image"
@@ -11,11 +13,16 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"screenlog-client/internal/autostart"
 	"screenlog-client/internal/capture"
 	"screenlog-client/internal/config"
 	"screenlog-client/internal/index"
@@ -23,6 +30,7 @@ import (
 	"screenlog-client/internal/ocr"
 	"screenlog-client/internal/recorder"
 	"screenlog-client/internal/retention"
+	"screenlog-client/internal/tray"
 	"screenlog-client/internal/webui"
 )
 
@@ -74,40 +82,29 @@ func main() {
 		if err := clmcp.RunStdio(ctx, qs); err != nil {
 			log.Fatalf("mcp-stdio failed: %v", err)
 		}
-	case "serve-stub":
-		fs := flag.NewFlagSet("serve-stub", flag.ExitOnError)
-		cfg := config.DefaultConfig()
-		addr := fs.String("addr", cfg.WebUIAddr, "loopback listen address")
-		cfgPath := fs.String("config", "", "path to config.json")
-		dataDir := fs.String("data-dir", "", "override data directory")
-		_ = fs.Parse(os.Args[2:])
-		qs, cleanup := openOptionalQueryService(*cfgPath, *dataDir)
-		defer cleanup()
-		mux := http.NewServeMux()
-		mux.Handle("/mcp", clmcp.NewLoopbackHTTPHandler(qs))
-		mux.Handle("/", webui.NewHandler())
-		srv := &http.Server{
-			Addr:              *addr,
-			Handler:           mux,
-			ReadHeaderTimeout: 5 * time.Second,
-		}
-		log.Printf("screenlog-client listening on http://%s (MCP at /mcp)", *addr)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatal(err)
-		}
+	case "run":
+		runApp(os.Args[2:])
+	case "serve", "serve-stub":
+		runServe(os.Args[2:])
 	default:
 		printUsage()
 		os.Exit(2)
 	}
 }
 
-func loadConfigWithFlags(cfgPath, dataDir string) (config.Config, error) {
-	if cfgPath == "" && dataDir != "" {
-		cfgPath = filepath.Join(dataDir, "config.json")
-	} else if cfgPath == "" {
-		cfgPath = config.DefaultConfig().ConfigPath()
+func resolveConfigPath(cfgPath, dataDir string) string {
+	if cfgPath != "" {
+		return cfgPath
 	}
-	cfg, err := config.Load(cfgPath)
+	if dataDir != "" {
+		return filepath.Join(dataDir, "config.json")
+	}
+	return config.DefaultConfig().ConfigPath()
+}
+
+func loadConfigWithFlags(cfgPath, dataDir string) (config.Config, error) {
+	resolved := resolveConfigPath(cfgPath, dataDir)
+	cfg, err := config.Load(resolved)
 	if err != nil {
 		return cfg, err
 	}
@@ -115,6 +112,390 @@ func loadConfigWithFlags(cfgPath, dataDir string) (config.Config, error) {
 		cfg.DataDir = dataDir
 	}
 	return cfg, nil
+}
+
+func optionalMasterKey(cfg config.Config) ([]byte, error) {
+	keyHex := strings.TrimSpace(os.Getenv("SCREENLOG_MASTER_KEY"))
+	if keyHex == "" {
+		if cfg.EncryptLocal {
+			return nil, errors.New("encrypt_local is enabled but SCREENLOG_MASTER_KEY is unset")
+		}
+		return nil, nil
+	}
+	return recorder.ParseMasterKeyHex(keyHex)
+}
+
+func openBrowserURL(target string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", target)
+	case "windows":
+		cmd = exec.Command("cmd", "/c", "start", target)
+	default:
+		cmd = exec.Command("xdg-open", target)
+	}
+	_ = cmd.Start()
+}
+
+func runServe(args []string) {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	defCfg := config.DefaultConfig()
+	addr := fs.String("addr", "", "override loopback listen address (default from config)")
+	cfgPath := fs.String("config", "", "path to config.json")
+	dataDir := fs.String("data-dir", "", "override data directory")
+	openBrowser := fs.Bool("open", false, "open timeline UI in default browser")
+	_ = fs.Parse(args)
+
+	resolvedCfgPath := resolveConfigPath(*cfgPath, *dataDir)
+	cfg, err := loadConfigWithFlags(resolvedCfgPath, *dataDir)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+	listenAddr := cfg.WebUIAddr
+	if *addr != "" {
+		listenAddr = *addr
+	}
+	if listenAddr == "" {
+		listenAddr = defCfg.WebUIAddr
+	}
+	if !isLoopbackAddr(listenAddr) {
+		log.Fatalf("refusing to listen on non-loopback address %q", listenAddr)
+	}
+
+	masterKey, err := optionalMasterKey(cfg)
+	if err != nil {
+		log.Printf("WARNING: %v (encrypted segment previews disabled)", err)
+	}
+
+	var db *sql.DB
+	var qs clmcp.QueryService
+	if _, err := os.Stat(cfg.DBPath()); err == nil {
+		opened, err := index.Open(context.Background(), cfg.DBPath())
+		if err != nil {
+			log.Printf("WARNING: failed to open index DB %s: %v", cfg.DBPath(), err)
+		} else {
+			db = opened
+			defer db.Close()
+			qs = index.NewQueryService(db, cfg)
+		}
+	}
+
+	exePath, _ := os.Executable()
+	var execArgs []string
+	if *dataDir != "" {
+		execArgs = []string{"run", "--data-dir", *dataDir}
+	} else {
+		execArgs = []string{"run"}
+	}
+
+	uiSrv := webui.NewServer(webui.Options{
+		DB:         db,
+		Config:     cfg,
+		ConfigPath: resolvedCfgPath,
+		Autostart:  autostart.New(),
+		MasterKey:  masterKey,
+		ExecPath:   exePath,
+		ExecArgs:   execArgs,
+	})
+
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", clmcp.NewLoopbackHTTPHandler(qs))
+	mux.Handle("/", uiSrv)
+
+	srv := &http.Server{
+		Addr:              listenAddr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+
+	url := "http://" + listenAddr
+	log.Printf("screenlog-client UI listening on %s (MCP at /mcp, data_dir=%s)", url, cfg.DataDir)
+	if *openBrowser {
+		openBrowserURL(url + "/")
+	}
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}
+
+func runApp(args []string) {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "path to config.json")
+	dataDir := fs.String("data-dir", "", "override data directory")
+	addr := fs.String("addr", "", "override loopback listen address")
+	noRecord := fs.Bool("no-record", false, "run tray + timeline UI without starting capture")
+	headless := fs.Bool("headless", false, "disable native menu bar tray icon")
+	noOCR := fs.Bool("no-ocr", false, "disable async OCR during recording")
+	_ = fs.Parse(args)
+
+	resolvedCfgPath := resolveConfigPath(*cfgPath, *dataDir)
+	cfg, err := loadConfigWithFlags(resolvedCfgPath, *dataDir)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		log.Fatalf("ensure dirs: %v", err)
+	}
+	if *noOCR {
+		cfg.OCREnabled = false
+	}
+	listenAddr := cfg.WebUIAddr
+	if *addr != "" {
+		listenAddr = *addr
+	}
+	if !isLoopbackAddr(listenAddr) {
+		log.Fatalf("refusing to listen on non-loopback address %q", listenAddr)
+	}
+
+	masterKey, err := optionalMasterKey(cfg)
+	if err != nil {
+		log.Printf("WARNING: %v", err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	db, err := index.Open(ctx, cfg.DBPath())
+	if err != nil {
+		log.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	var (
+		mu       sync.Mutex
+		rec      *recorder.Recorder
+		recAlive bool
+		trayCtrl tray.Controller
+	)
+
+	autoMgr := autostart.New()
+	exePath, _ := os.Executable()
+	execArgs := []string{"run"}
+	if *dataDir != "" {
+		execArgs = append(execArgs, "--data-dir", *dataDir)
+	}
+
+	if !*noRecord {
+		var recRef *recorder.Recorder
+		eng, err := buildCaptureEngine(cfg, &recRef)
+		if err != nil {
+			log.Printf("WARNING: capture engine unavailable (%v); running UI-only mode", err)
+		} else {
+			r, err := recorder.New(recorder.Options{
+				Config:    cfg,
+				Engine:    eng,
+				MasterKey: masterKey,
+			})
+			if err != nil {
+				log.Printf("WARNING: recorder init failed (%v); running UI-only mode", err)
+			} else {
+				recRef = r
+				rec = r
+				if cfg.OCREnabled {
+					if ocrEng, ocrErr := ocr.NewEngine(cfg); ocrErr == nil {
+						q := ocr.NewQueue(ocr.QueueOptions{
+							Engine:    ocrEng,
+							Workers:   cfg.OCRWorkers,
+							QueueSize: cfg.OCRQueueSize,
+							Languages: cfg.OCRLanguages,
+							OnResult: func(ctx context.Context, completed ocr.CompletedJob) {
+								r.ApplyOCRResult(ctx, completed)
+							},
+						})
+						r.SetOCRQueue(q)
+					} else {
+						log.Printf("WARNING: OCR disabled (%v)", ocrErr)
+					}
+				}
+				recAlive = true
+				go func() {
+					if err := r.Run(ctx); err != nil && ctx.Err() == nil {
+						log.Printf("recorder exited: %v", err)
+					}
+					mu.Lock()
+					recAlive = false
+					mu.Unlock()
+				}()
+			}
+		}
+	}
+
+	buildTrayState := func() tray.State {
+		autoEn, _ := autoMgr.Enabled()
+		mu.Lock()
+		running := recAlive && rec != nil
+		r := rec
+		mu.Unlock()
+		st := tray.State{Running: running, Autostart: autoEn}
+		if running {
+			snap := r.Snapshot()
+			st.Paused = snap.Paused
+			st.PauseReason = string(snap.PauseReason)
+		}
+		return st
+	}
+
+	pushTrayState := func() {
+		if trayCtrl == nil {
+			return
+		}
+		st := buildTrayState()
+		if sc, ok := trayCtrl.(tray.StatefulController); ok {
+			sc.SetState(st)
+		} else {
+			trayCtrl.SetPaused(st.Paused, st.PauseReason)
+		}
+	}
+
+	getRuntime := func() webui.RuntimeState {
+		mu.Lock()
+		running := recAlive && rec != nil
+		r := rec
+		mu.Unlock()
+		if !running {
+			return webui.RuntimeState{Running: false}
+		}
+		snap := r.Snapshot()
+		return webui.RuntimeState{
+			Running:           true,
+			Paused:            snap.Paused,
+			PauseReason:       string(snap.PauseReason),
+			PermissionMissing: snap.PermissionMissing,
+		}
+	}
+
+	setUserPaused := func(paused bool) error {
+		mu.Lock()
+		r := rec
+		running := recAlive && rec != nil
+		mu.Unlock()
+		if !running || r == nil {
+			return errors.New("recorder is not running")
+		}
+		r.SetUserPaused(paused)
+		pushTrayState()
+		return nil
+	}
+
+	uiSrv := webui.NewServer(webui.Options{
+		DB:              db,
+		Config:          cfg,
+		ConfigPath:      resolvedCfgPath,
+		Autostart:       autoMgr,
+		MasterKey:       masterKey,
+		ExecPath:        exePath,
+		ExecArgs:        execArgs,
+		GetRuntimeState: getRuntime,
+		SetUserPaused:   setUserPaused,
+		OnSettingsSaved: func(next config.Config) {
+			mu.Lock()
+			r := rec
+			mu.Unlock()
+			if r != nil {
+				r.UpdateExcludedApps(next.ExcludedApps, next.ExcludedBundleIDs)
+			}
+		},
+		OnAutostartSaved: func(bool) {
+			pushTrayState()
+		},
+	})
+
+	qs := index.NewQueryService(db, cfg)
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", clmcp.NewLoopbackHTTPHandler(qs))
+	mux.Handle("/", uiSrv)
+
+	srv := &http.Server{
+		Addr:              listenAddr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	baseURL := "http://" + listenAddr
+	go func() {
+		log.Printf("screenlog-client UI listening on %s (MCP at /mcp)", baseURL)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("http server error: %v", err)
+			stop()
+		}
+	}()
+
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+
+	if *headless {
+		<-ctx.Done()
+		return
+	}
+
+	trayCtrl = tray.NewController(cfg.HelperPath)
+	go func() {
+		ticker := time.NewTicker(3 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				pushTrayState()
+			}
+		}
+	}()
+
+	actions := tray.Actions{
+		OnTogglePause: func() {
+			st := getRuntime()
+			if !st.Running {
+				openBrowserURL(baseURL + "/#settings")
+				return
+			}
+			_ = setUserPaused(!st.Paused)
+		},
+		OnOpenUI: func() {
+			openBrowserURL(baseURL + "/")
+		},
+		OnOpenSettings: func() {
+			openBrowserURL(baseURL + "/#settings")
+		},
+		OnToggleAutostart: func() {
+			if !autoMgr.Supported() {
+				return
+			}
+			cur, _ := autoMgr.Enabled()
+			if err := autoMgr.SetEnabled(!cur, exePath, execArgs); err != nil {
+				log.Printf("toggle autostart failed: %v", err)
+				return
+			}
+			pushTrayState()
+		},
+		OnQuit: func() {
+			stop()
+		},
+	}
+
+	if err := trayCtrl.Run(ctx, actions); err != nil && ctx.Err() == nil {
+		log.Printf("tray exited (%v); continuing headless until Ctrl-C", err)
+		<-ctx.Done()
+	}
+}
+
+func isLoopbackAddr(addr string) bool {
+	return strings.HasPrefix(addr, "127.0.0.1:") ||
+		strings.HasPrefix(addr, "localhost:") ||
+		strings.HasPrefix(addr, "[::1]:")
 }
 
 func runRecord(args []string) {
@@ -489,5 +870,5 @@ func printJSON(v any) {
 }
 
 func printUsage() {
-	fmt.Println("Usage: screenlog-client <version|config|check-permission|record|status|ocr|search|timeline|prune|recover|mcp-stdio|serve-stub>")
+	fmt.Println("Usage: screenlog-client <run|serve|version|config|check-permission|record|status|ocr|search|timeline|prune|recover|mcp-stdio|serve-stub>")
 }
