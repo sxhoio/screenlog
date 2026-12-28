@@ -13,6 +13,7 @@ import (
 // SchemaSQL initializes the local SQLite database with WAL mode, metadata
 // tables, upload queue, and an FTS5 full-text index supporting CJK bigrams.
 const SchemaSQL = `
+PRAGMA auto_vacuum = INCREMENTAL;
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
@@ -103,6 +104,8 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
+	// Limit connection pool to 1 writer connection for predictable WAL locking.
+	db.SetMaxOpenConns(1)
 	if _, err := db.ExecContext(ctx, SchemaSQL); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
