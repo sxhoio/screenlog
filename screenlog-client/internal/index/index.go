@@ -4,19 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"strings"
-	"unicode"
 
 	_ "modernc.org/sqlite"
 )
 
 // SchemaSQL initializes the local SQLite database with WAL mode, metadata
-// tables, upload queue, and an FTS5 full-text index supporting CJK bigrams.
+// tables, content-addressed OCR text deduplication, upload queue, and an FTS5
+// full-text index supporting mixed CJK bigrams/trigrams and multilingual text.
 const SchemaSQL = `
 PRAGMA auto_vacuum = INCREMENTAL;
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
 
 CREATE TABLE IF NOT EXISTS segments (
     segment_id      TEXT PRIMARY KEY,
@@ -42,20 +42,31 @@ CREATE TABLE IF NOT EXISTS segments (
 CREATE INDEX IF NOT EXISTS idx_segments_time ON segments(start_ts_ms, end_ts_ms);
 CREATE INDEX IF NOT EXISTS idx_segments_upload ON segments(upload_state);
 
+CREATE TABLE IF NOT EXISTS ocr_texts (
+    text_hash  TEXT PRIMARY KEY,
+    ocr_text   TEXT NOT NULL,
+    ocr_tokens TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS frames (
-    frame_id      TEXT PRIMARY KEY,
-    segment_id    TEXT NOT NULL REFERENCES segments(segment_id) ON DELETE CASCADE,
-    frame_index   INTEGER NOT NULL,
-    ts_ms         INTEGER NOT NULL,
-    app_name      TEXT NOT NULL DEFAULT '',
-    app_bundle_id TEXT NOT NULL DEFAULT '',
-    window_title  TEXT NOT NULL DEFAULT '',
-    dhash         INTEGER NOT NULL DEFAULT 0,
-    ocr_engine    TEXT NOT NULL DEFAULT '',
-    ocr_lang      TEXT NOT NULL DEFAULT '',
-    ocr_text      TEXT NOT NULL DEFAULT '',
-    ocr_tokens    TEXT NOT NULL DEFAULT '',
-    ocr_status    TEXT NOT NULL DEFAULT 'done' -- pending|done|failed|skipped
+    frame_id        TEXT PRIMARY KEY,
+    segment_id      TEXT NOT NULL REFERENCES segments(segment_id) ON DELETE CASCADE,
+    frame_index     INTEGER NOT NULL,
+    ts_ms           INTEGER NOT NULL,
+    app_name        TEXT NOT NULL DEFAULT '',
+    app_bundle_id   TEXT NOT NULL DEFAULT '',
+    window_title    TEXT NOT NULL DEFAULT '',
+    dhash           INTEGER NOT NULL DEFAULT 0,
+    ocr_engine      TEXT NOT NULL DEFAULT '',
+    ocr_lang        TEXT NOT NULL DEFAULT '',
+    ocr_text        TEXT NOT NULL DEFAULT '',
+    ocr_tokens      TEXT NOT NULL DEFAULT '',
+    ocr_status      TEXT NOT NULL DEFAULT 'done', -- pending|done|failed|skipped
+    text_hash       TEXT NOT NULL DEFAULT '',
+    dup_of_frame_id TEXT NOT NULL DEFAULT '',
+    repeat_count    INTEGER NOT NULL DEFAULT 1,
+    ocr_latency_ms  INTEGER NOT NULL DEFAULT 0,
+    ocr_error       TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_frames_ts ON frames(ts_ms);
@@ -95,10 +106,11 @@ CREATE TABLE IF NOT EXISTS schema_meta (
     value TEXT NOT NULL
 );
 
-INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '1');
+INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '2');
 `
 
-// Open opens (or creates) the SQLite index database and applies SchemaSQL.
+// Open opens (or creates) the SQLite index database, applies SchemaSQL, and
+// migrates any pre-existing v1 database safely to v2.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -110,68 +122,66 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
+	if err := migrateSchema(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate schema: %w", err)
+	}
 	return db, nil
 }
 
-// TokenizeForFTS emits whitespace-separated tokens preserving Latin words and
-// adding overlapping CJK bigrams so FTS5 unicode61 finds Chinese/Japanese/Korean
-// substrings accurately without needing a heavy external tokenizer.
-func TokenizeForFTS(s string) string {
-	var out strings.Builder
-	var cjk []rune
-	flushCJK := func() {
-		if len(cjk) == 0 {
-			return
-		}
-		if out.Len() > 0 {
-			out.WriteByte(' ')
-		}
-		if len(cjk) == 1 {
-			out.WriteRune(cjk[0])
-		} else {
-			for i := 0; i < len(cjk)-1; i++ {
-				if i > 0 {
-					out.WriteByte(' ')
-				}
-				out.WriteRune(cjk[i])
-				out.WriteRune(cjk[i+1])
+func migrateSchema(ctx context.Context, db *sql.DB) error {
+	existing, err := tableColumns(ctx, db, "frames")
+	if err != nil {
+		return err
+	}
+	additions := []struct {
+		name string
+		ddl  string
+	}{
+		{"text_hash", `ALTER TABLE frames ADD COLUMN text_hash TEXT NOT NULL DEFAULT ''`},
+		{"dup_of_frame_id", `ALTER TABLE frames ADD COLUMN dup_of_frame_id TEXT NOT NULL DEFAULT ''`},
+		{"repeat_count", `ALTER TABLE frames ADD COLUMN repeat_count INTEGER NOT NULL DEFAULT 1`},
+		{"ocr_latency_ms", `ALTER TABLE frames ADD COLUMN ocr_latency_ms INTEGER NOT NULL DEFAULT 0`},
+		{"ocr_error", `ALTER TABLE frames ADD COLUMN ocr_error TEXT NOT NULL DEFAULT ''`},
+	}
+	for _, col := range additions {
+		if !existing[col.name] {
+			if _, err := db.ExecContext(ctx, col.ddl); err != nil {
+				return fmt.Errorf("add column frames.%s: %w", col.name, err)
 			}
 		}
-		cjk = cjk[:0]
 	}
-
-	var word []rune
-	flushWord := func() {
-		if len(word) == 0 {
-			return
-		}
-		if out.Len() > 0 {
-			out.WriteByte(' ')
-		}
-		out.WriteString(strings.ToLower(string(word)))
-		word = word[:0]
+	postIndexes := []string{
+		`CREATE INDEX IF NOT EXISTS idx_frames_text_hash ON frames(text_hash)`,
+		`CREATE INDEX IF NOT EXISTS idx_frames_dup_of ON frames(dup_of_frame_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_frames_ocr_status ON frames(ocr_status)`,
 	}
-
-	for _, r := range s {
-		if isCJK(r) {
-			flushWord()
-			cjk = append(cjk, r)
-		} else if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
-			flushCJK()
-			word = append(word, r)
-		} else {
-			flushCJK()
-			flushWord()
+	for _, ddl := range postIndexes {
+		if _, err := db.ExecContext(ctx, ddl); err != nil {
+			return fmt.Errorf("create index: %w", err)
 		}
 	}
-	flushCJK()
-	flushWord()
-	return out.String()
+	_, err = db.ExecContext(ctx, `INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', '2')`)
+	return err
 }
 
-func isCJK(r rune) bool {
-	return (r >= 0x4E00 && r <= 0x9FFF) || // CJK Unified Ideographs
-		(r >= 0x3400 && r <= 0x4DBF) || // Extension A
-		(r >= 0x3040 && r <= 0x30FF) || // Hiragana & Katakana
-		(r >= 0xAC00 && r <= 0xD7AF) // Hangul Syllables
+func tableColumns(ctx context.Context, db *sql.DB, table string) (map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		cols[name] = true
+	}
+	return cols, rows.Err()
 }

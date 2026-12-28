@@ -81,6 +81,10 @@ func Prune(ctx context.Context, db *sql.DB, policy Policy) (Report, error) {
 		}
 	}
 
+	if rep.ExpiredDeleted > 0 {
+		_ = index.CheckpointWAL(ctx, db)
+	}
+
 	// 3. Enforce MaxDiskBytes by deleting oldest local segments first.
 	currentBytes, err := DirSize(policy.DataDir)
 	if err != nil {
@@ -128,6 +132,7 @@ func Prune(ctx context.Context, db *sql.DB, policy Policy) (Report, error) {
 
 	if rep.ExpiredDeleted > 0 || rep.CapDeleted > 0 {
 		_ = index.IncrementalVacuum(ctx, db, 512)
+		_ = index.CheckpointWAL(ctx, db)
 	}
 
 	remaining, err := DirSize(policy.DataDir)

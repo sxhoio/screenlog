@@ -22,6 +22,7 @@ import (
 	"screenlog-client/internal/contracts"
 	"screenlog-client/internal/crypto"
 	"screenlog-client/internal/index"
+	"screenlog-client/internal/ocr"
 	"screenlog-client/internal/retention"
 )
 
@@ -41,6 +42,12 @@ type StatusSnapshot struct {
 	SegmentsRecovered int                     `json:"segments_recovered"`
 	ActiveSegmentID   string                  `json:"active_segment_id,omitempty"`
 	ActiveSegFrames   int                     `json:"active_seg_frames,omitempty"`
+	OCREngine         string                  `json:"ocr_engine,omitempty"`
+	OCRQueueDepth     int                     `json:"ocr_queue_depth,omitempty"`
+	OCRProcessed      int64                   `json:"ocr_processed,omitempty"`
+	OCRFailed         int64                   `json:"ocr_failed,omitempty"`
+	OCRDropped        int64                   `json:"ocr_dropped,omitempty"`
+	OCRLastLatencyMS  int64                   `json:"ocr_last_latency_ms,omitempty"`
 	DiskUsedBytes     int64                   `json:"disk_used_bytes"`
 	DiskCapBytes      int64                   `json:"disk_cap_bytes"`
 	FreeDiskBytes     int64                   `json:"free_disk_bytes,omitempty"`
@@ -58,7 +65,8 @@ type Options struct {
 	Config         config.Config
 	Engine         capture.Engine
 	EncoderFactory func() (codec.SegmentEncoder, error)
-	MasterKey      []byte // optional 32-byte key when Config.EncryptLocal is true
+	MasterKey      []byte     // optional 32-byte key when Config.EncryptLocal is true
+	OCRQueue       *ocr.Queue // optional async OCR worker queue
 	OnFrame        FrameHook
 	PruneInterval  time.Duration
 }
@@ -90,6 +98,7 @@ type Recorder struct {
 	engine         capture.Engine
 	encoderFactory func() (codec.SegmentEncoder, error)
 	masterKey      []byte
+	ocrQueue       *ocr.Queue
 	onFrame        FrameHook
 	pruneInterval  time.Duration
 
@@ -97,6 +106,10 @@ type Recorder struct {
 	dedup   *capture.Deduplicator
 	pauses  *capture.PauseState
 	pauseEv chan pauseUpdate
+
+	ocrMu        sync.Mutex
+	pendingOCR   map[string]index.OCRUpdate
+	pendingOrder []string
 
 	mu                sync.Mutex
 	db                *sql.DB
@@ -150,12 +163,14 @@ func New(opts Options) (*Recorder, error) {
 		engine:         opts.Engine,
 		encoderFactory: factory,
 		masterKey:      opts.MasterKey,
+		ocrQueue:       opts.OCRQueue,
 		onFrame:        opts.OnFrame,
 		pruneInterval:  pruneInterval,
 		filter:         capture.NewAppFilter(opts.Config.ExcludedApps, opts.Config.ExcludedBundleIDs),
 		dedup:          capture.NewDeduplicator(opts.Config.MinHammingDist),
 		pauses:         capture.NewPauseState(),
 		pauseEv:        make(chan pauseUpdate, 32),
+		pendingOCR:     make(map[string]index.OCRUpdate),
 		status: StatusSnapshot{
 			PID:          os.Getpid(),
 			DiskCapBytes: opts.Config.MaxDiskBytes,
@@ -214,8 +229,66 @@ func (r *Recorder) Snapshot() StatusSnapshot {
 		st.ActiveSegmentID = ""
 		st.ActiveSegFrames = 0
 	}
+	if r.ocrQueue != nil {
+		qs := r.ocrQueue.Stats()
+		st.OCREngine = qs.Engine
+		st.OCRQueueDepth = qs.QueueDepth
+		st.OCRProcessed = qs.Processed
+		st.OCRFailed = qs.Failed
+		st.OCRDropped = qs.Dropped
+		st.OCRLastLatencyMS = qs.LastLatencyMS
+	}
 	st.UpdatedAt = time.Now().Format(time.RFC3339)
 	return st
+}
+
+// SetOCRQueue attaches an async OCR worker queue to the Recorder before Run.
+func (r *Recorder) SetOCRQueue(q *ocr.Queue) {
+	r.mu.Lock()
+	r.ocrQueue = q
+	r.mu.Unlock()
+}
+
+// ApplyOCRResult persists an asynchronous OCR result into SQLite, or buffers
+// it safely until the frame's parent segment is flushed.
+func (r *Recorder) ApplyOCRResult(ctx context.Context, completed ocr.CompletedJob) {
+	upd := index.OCRUpdate{
+		FrameID:   completed.Job.FrameID,
+		Engine:    completed.Result.Engine,
+		Lang:      completed.Result.DetectedLang,
+		Text:      completed.Result.FullText,
+		LatencyMS: completed.Result.LatencyMS,
+	}
+	if completed.Err != nil {
+		upd.Status = "failed"
+		upd.Error = completed.Err.Error()
+	} else {
+		upd.Status = "done"
+	}
+
+	r.ocrMu.Lock()
+	defer r.ocrMu.Unlock()
+
+	if r.db != nil {
+		updated, err := index.UpdateFrameOCR(ctx, r.db, upd)
+		if err != nil {
+			log.Printf("update frame ocr %s failed: %v", upd.FrameID, err)
+			return
+		}
+		if updated {
+			return
+		}
+	}
+	const maxPending = 512
+	if _, exists := r.pendingOCR[upd.FrameID]; !exists {
+		if len(r.pendingOrder) >= maxPending {
+			evict := r.pendingOrder[0]
+			r.pendingOrder = r.pendingOrder[1:]
+			delete(r.pendingOCR, evict)
+		}
+		r.pendingOrder = append(r.pendingOrder, upd.FrameID)
+	}
+	r.pendingOCR[upd.FrameID] = upd
 }
 
 // Run executes the recorder loop until ctx is canceled or the engine stops.
@@ -234,8 +307,20 @@ func (r *Recorder) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	r.ocrMu.Lock()
 	r.db = db
-	defer func() { _ = db.Close() }()
+	r.ocrMu.Unlock()
+	defer func() {
+		if r.ocrQueue != nil {
+			drainCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_ = r.ocrQueue.Close(drainCtx)
+			cancel()
+		}
+		r.ocrMu.Lock()
+		r.db = nil
+		r.ocrMu.Unlock()
+		_ = db.Close()
+	}()
 
 	// 1. Recover any crashed/incomplete segments left in staging/.
 	recRep, err := RecoverStaging(ctx, db, r.cfg.StagingDir(), r.cfg.SegmentsDir())
@@ -426,9 +511,23 @@ func (r *Recorder) handleFrame(ctx context.Context, frame capture.CapturedFrame)
 	frameIdx := len(seg.frames)
 	frameID := newUUIDv4()
 
-	// Hook for Card 3: run OCR on pre-compression original pixels.
+	// Hook for external consumers & async pre-compression OCR queue.
 	if r.onFrame != nil {
 		r.onFrame(ctx, frame, frameID, seg.id, frameIdx)
+	}
+	if r.ocrQueue != nil {
+		if ok := r.ocrQueue.Submit(ocr.Job{
+			FrameID:     frameID,
+			SegmentID:   seg.id,
+			FrameIndex:  frameIdx,
+			CapturedAt:  ts,
+			AppName:     frame.AppName,
+			WindowTitle: frame.WindowTitle,
+			Image:       frame.Image,
+			Languages:   r.cfg.OCRLanguages,
+		}); !ok {
+			log.Printf("ocr queue full; frame %s left pending for backfill", frameID)
+		}
 	}
 
 	if err := seg.encoder.WriteFrame(ctx, ts, frame.Image); err != nil {
@@ -604,9 +703,23 @@ func (r *Recorder) flushActiveSegment(ctx context.Context, resetDedup bool) {
 		UploadState:    "local",
 		CreatedAtMs:    time.Now().UnixMilli(),
 	}
-	if err := index.SaveSegmentWithFrames(ctx, r.db, row, seg.frames); err != nil {
-		log.Printf("save segment %s to sqlite failed: %v", seg.id, err)
-		r.setError(err.Error())
+	r.ocrMu.Lock()
+	for i := range seg.frames {
+		if upd, ok := r.pendingOCR[seg.frames[i].FrameID]; ok {
+			seg.frames[i].OCREngine = upd.Engine
+			seg.frames[i].OCRLang = upd.Lang
+			seg.frames[i].OCRText = upd.Text
+			seg.frames[i].OCRStatus = upd.Status
+			seg.frames[i].OCRLatencyMS = upd.LatencyMS
+			seg.frames[i].OCRError = upd.Error
+			delete(r.pendingOCR, seg.frames[i].FrameID)
+		}
+	}
+	saveErr := index.SaveSegmentWithFrames(ctx, r.db, row, seg.frames)
+	r.ocrMu.Unlock()
+	if saveErr != nil {
+		log.Printf("save segment %s to sqlite failed: %v", seg.id, saveErr)
+		r.setError(saveErr.Error())
 		return
 	}
 

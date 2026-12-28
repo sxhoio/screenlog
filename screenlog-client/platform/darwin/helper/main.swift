@@ -9,6 +9,7 @@ import ImageIO
 import ScreenCaptureKit
 import UniformTypeIdentifiers
 import VideoToolbox
+import Vision
 
 // MARK: - JSON Helpers
 
@@ -562,6 +563,177 @@ private final class CaptureDaemon: @unchecked Sendable {
     }
 }
 
+// MARK: - Mode: --ocr (Persistent Vision VNRecognizeTextRequest daemon)
+
+private func detectPrimaryScript(_ text: String) -> String {
+    var cjkCount = 0
+    var kanaCount = 0
+    var hangulCount = 0
+    var latinCount = 0
+    var cyrillicCount = 0
+    var arabicCount = 0
+    for scalar in text.unicodeScalars {
+        let v = scalar.value
+        if (0x3040...0x30FF).contains(v) {
+            kanaCount += 1
+        } else if (0xAC00...0xD7AF).contains(v) || (0x1100...0x11FF).contains(v) {
+            hangulCount += 1
+        } else if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v) {
+            cjkCount += 1
+        } else if (0x0400...0x04FF).contains(v) {
+            cyrillicCount += 1
+        } else if (0x0600...0x06FF).contains(v) {
+            arabicCount += 1
+        } else if (0x0041...0x005A).contains(v) || (0x0061...0x007A).contains(v) || (0x00C0...0x024F).contains(v) {
+            latinCount += 1
+        }
+    }
+    var scripts: [String] = []
+    if cjkCount > 0 { scripts.append("han") }
+    if kanaCount > 0 { scripts.append("ja") }
+    if hangulCount > 0 { scripts.append("ko") }
+    if cyrillicCount > 0 { scripts.append("cyrl") }
+    if arabicCount > 0 { scripts.append("arab") }
+    if latinCount > 0 { scripts.append("latin") }
+    if scripts.isEmpty { return "" }
+    if scripts.count > 1 {
+        return "mul:" + scripts.joined(separator: "+")
+    }
+    return scripts[0]
+}
+
+private func runOCRDaemon(args: [String]) -> Int32 {
+    let defaultLevel = (argValue("--level", args: args) ?? "accurate").lowercased()
+    var supported: [String] = []
+    let probe = VNRecognizeTextRequest()
+    if #available(macOS 13.0, *) {
+        probe.revision = VNRecognizeTextRequestRevision3
+    }
+    probe.recognitionLevel = defaultLevel == "fast" ? .fast : .accurate
+    if let langs = try? probe.supportedRecognitionLanguages() {
+        supported = langs
+    }
+    let engineName = defaultLevel == "fast" ? "apple_vision_fast" : "apple_vision_accurate"
+    emitJSON([
+        "type": "event",
+        "event": "ready",
+        "engine": engineName,
+        "supported_languages": supported,
+        "ts_ms": nowMs(),
+    ])
+
+    while let line = readLine(strippingNewline: true) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            continue
+        }
+        guard let data = trimmed.data(using: .utf8),
+              let reqObj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            emitJSON(["ok": false, "error": "invalid json request"])
+            continue
+        }
+        if let cmd = reqObj["cmd"] as? String, cmd == "stop" {
+            return 0
+        }
+        let reqID = (reqObj["id"] as? String) ?? ""
+        guard let path = reqObj["path"] as? String, !path.isEmpty else {
+            emitJSON(["id": reqID, "ok": false, "engine": engineName, "error": "missing image path"])
+            continue
+        }
+        let autoDetect = (reqObj["auto_detect"] as? Bool) ?? true
+        let languages = (reqObj["languages"] as? [String]) ?? []
+        let levelStr = ((reqObj["level"] as? String) ?? defaultLevel).lowercased()
+        let curEngine = levelStr == "fast" ? "apple_vision_fast" : "apple_vision_accurate"
+
+        let startNS = DispatchTime.now().uptimeNanoseconds
+        let url = URL(fileURLWithPath: path)
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cgImg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+            emitJSON(["id": reqID, "ok": false, "engine": curEngine, "error": "failed to load image"])
+            continue
+        }
+
+        let request = VNRecognizeTextRequest()
+        if #available(macOS 13.0, *) {
+            request.revision = VNRecognizeTextRequestRevision3
+        }
+        request.recognitionLevel = levelStr == "fast" ? .fast : .accurate
+        request.usesLanguageCorrection = true
+        if autoDetect {
+            request.automaticallyDetectsLanguage = true
+        } else if !languages.isEmpty {
+            request.automaticallyDetectsLanguage = false
+            request.recognitionLanguages = languages
+        } else {
+            request.automaticallyDetectsLanguage = true
+        }
+
+        let handler = VNImageRequestHandler(cgImage: cgImg, options: [:])
+        do {
+            try handler.perform([request])
+            let observations = request.results ?? []
+            var blocks: [[String: Any]] = []
+            var lines: [(yTop: Double, xLeft: Double, text: String, conf: Float, box: [Double])] = []
+
+            for obs in observations {
+                guard let candidate = obs.topCandidates(1).first else {
+                    continue
+                }
+                let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.isEmpty {
+                    continue
+                }
+                let bb = obs.boundingBox
+                // Convert Vision bottom-left normalized coords to top-left [x, y, w, h].
+                let x = max(0.0, min(1.0, Double(bb.origin.x)))
+                let yTop = max(0.0, min(1.0, 1.0 - Double(bb.origin.y) - Double(bb.size.height)))
+                let w = max(0.0, min(1.0, Double(bb.size.width)))
+                let h = max(0.0, min(1.0, Double(bb.size.height)))
+                lines.append((yTop: yTop, xLeft: x, text: text, conf: candidate.confidence, box: [x, yTop, w, h]))
+            }
+
+            // Sort top-to-bottom (grouping text on roughly the same visual line), then left-to-right.
+            lines.sort { a, b in
+                if abs(a.yTop - b.yTop) < 0.012 {
+                    return a.xLeft < b.xLeft
+                }
+                return a.yTop < b.yTop
+            }
+
+            var fullLines: [String] = []
+            for item in lines {
+                fullLines.append(item.text)
+                blocks.append([
+                    "text": item.text,
+                    "confidence": item.conf,
+                    "box": item.box,
+                ])
+            }
+            let fullText = fullLines.joined(separator: "\n")
+            let elapsedMS = Int64((DispatchTime.now().uptimeNanoseconds - startNS) / 1_000_000)
+            emitJSON([
+                "id": reqID,
+                "ok": true,
+                "engine": curEngine,
+                "full_text": fullText,
+                "blocks": blocks,
+                "detected_lang": detectPrimaryScript(fullText),
+                "latency_ms": elapsedMS,
+            ])
+        } catch {
+            let elapsedMS = Int64((DispatchTime.now().uptimeNanoseconds - startNS) / 1_000_000)
+            emitJSON([
+                "id": reqID,
+                "ok": false,
+                "engine": curEngine,
+                "error": error.localizedDescription,
+                "latency_ms": elapsedMS,
+            ])
+        }
+    }
+    return 0
+}
+
 // MARK: - Entrypoint
 
 let cliArgs = CommandLine.arguments
@@ -570,6 +742,8 @@ if cliArgs.contains("--check-permission") {
     exit(0)
 } else if cliArgs.contains("--encode") {
     exit(runEncode(args: cliArgs))
+} else if cliArgs.contains("--ocr") {
+    exit(runOCRDaemon(args: cliArgs))
 } else if cliArgs.contains("--capture") {
     let fps = Double(argValue("--fps", args: cliArgs) ?? "1.0") ?? 1.0
     let displayID = Int(argValue("--display-id", args: cliArgs) ?? "1") ?? 1
@@ -577,6 +751,6 @@ if cliArgs.contains("--check-permission") {
     let daemon = CaptureDaemon(fps: fps, displayID: displayID, stagingDir: stagingDir)
     exit(daemon.run())
 } else {
-    emitError("usage: screenlog-darwin-helper <--check-permission|--encode|--capture>")
+    emitError("usage: screenlog-darwin-helper <--check-permission|--encode|--ocr|--capture>")
     exit(2)
 }

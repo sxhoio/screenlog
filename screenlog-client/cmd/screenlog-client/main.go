@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"log"
 	"net/http"
 	"os"
@@ -17,12 +20,13 @@ import (
 	"screenlog-client/internal/config"
 	"screenlog-client/internal/index"
 	clmcp "screenlog-client/internal/mcp"
+	"screenlog-client/internal/ocr"
 	"screenlog-client/internal/recorder"
 	"screenlog-client/internal/retention"
 	"screenlog-client/internal/webui"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -52,19 +56,35 @@ func main() {
 		runPrune(os.Args[2:])
 	case "recover":
 		runRecover(os.Args[2:])
+	case "ocr":
+		runOCR(os.Args[2:])
+	case "search":
+		runSearch(os.Args[2:])
+	case "timeline":
+		runTimeline(os.Args[2:])
 	case "mcp-stdio":
+		fs := flag.NewFlagSet("mcp-stdio", flag.ExitOnError)
+		cfgPath := fs.String("config", "", "path to config.json")
+		dataDir := fs.String("data-dir", "", "override data directory")
+		_ = fs.Parse(os.Args[2:])
+		qs, cleanup := openOptionalQueryService(*cfgPath, *dataDir)
+		defer cleanup()
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		if err := clmcp.RunStdio(ctx, nil); err != nil {
+		if err := clmcp.RunStdio(ctx, qs); err != nil {
 			log.Fatalf("mcp-stdio failed: %v", err)
 		}
 	case "serve-stub":
 		fs := flag.NewFlagSet("serve-stub", flag.ExitOnError)
 		cfg := config.DefaultConfig()
 		addr := fs.String("addr", cfg.WebUIAddr, "loopback listen address")
+		cfgPath := fs.String("config", "", "path to config.json")
+		dataDir := fs.String("data-dir", "", "override data directory")
 		_ = fs.Parse(os.Args[2:])
+		qs, cleanup := openOptionalQueryService(*cfgPath, *dataDir)
+		defer cleanup()
 		mux := http.NewServeMux()
-		mux.Handle("/mcp", clmcp.NewLoopbackHTTPHandler(nil))
+		mux.Handle("/mcp", clmcp.NewLoopbackHTTPHandler(qs))
 		mux.Handle("/", webui.NewHandler())
 		srv := &http.Server{
 			Addr:              *addr,
@@ -106,6 +126,8 @@ func runRecord(args []string) {
 	maxDiskMB := fs.Int64("max-disk-mb", 0, "override disk cap in MiB")
 	retDays := fs.Int("retention-days", 0, "override retention days")
 	codecPref := fs.String("codec", "", "override codec (auto|hevc_vt|svtav1|x265)")
+	ocrMode := fs.String("ocr-mode", "", "override OCR mode (local_vision|cloud_relay)")
+	noOCR := fs.Bool("no-ocr", false, "disable async OCR during recording")
 	duration := fs.Duration("duration", 0, "optional bounded run duration (e.g. 30s)")
 	_ = fs.Parse(args)
 
@@ -127,6 +149,12 @@ func runRecord(args []string) {
 	}
 	if *codecPref != "" {
 		cfg.Codec = *codecPref
+	}
+	if *ocrMode != "" {
+		cfg.OCRMode = config.OCRMode(*ocrMode)
+	}
+	if *noOCR {
+		cfg.OCREnabled = false
 	}
 
 	var masterKey []byte
@@ -159,6 +187,26 @@ func runRecord(args []string) {
 		log.Fatalf("init recorder: %v", err)
 	}
 	recRef = rec
+
+	if cfg.OCREnabled {
+		ocrEng, err := ocr.NewEngine(cfg)
+		if err != nil {
+			log.Printf("WARNING: OCR engine disabled (%v); recording will continue without OCR", err)
+		} else {
+			q := ocr.NewQueue(ocr.QueueOptions{
+				Engine:    ocrEng,
+				Workers:   cfg.OCRWorkers,
+				QueueSize: cfg.OCRQueueSize,
+				Languages: cfg.OCRLanguages,
+				OnResult: func(ctx context.Context, completed ocr.CompletedJob) {
+					rec.ApplyOCRResult(ctx, completed)
+				},
+			})
+			rec.SetOCRQueue(q)
+			log.Printf("async OCR queue enabled: mode=%s engine=%s workers=%d queue=%d auto_detect=%v",
+				cfg.OCRMode, ocrEng.Name(), max(1, cfg.OCRWorkers), max(1, cfg.OCRQueueSize), cfg.OCRAutoDetectLang)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -288,6 +336,152 @@ func runRecover(args []string) {
 	printJSON(rep)
 }
 
+func runOCR(args []string) {
+	fs := flag.NewFlagSet("ocr", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "path to config.json")
+	dataDir := fs.String("data-dir", "", "override data directory")
+	ocrMode := fs.String("ocr-mode", "", "override OCR mode (local_vision|cloud_relay)")
+	_ = fs.Parse(args)
+	if fs.NArg() < 1 {
+		log.Fatalf("usage: screenlog-client ocr [flags] <image-path>")
+	}
+	imgPath := fs.Arg(0)
+
+	cfg, err := loadConfigWithFlags(*cfgPath, *dataDir)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+	if *ocrMode != "" {
+		cfg.OCRMode = config.OCRMode(*ocrMode)
+	}
+	eng, err := ocr.NewEngine(cfg)
+	if err != nil {
+		log.Fatalf("init ocr engine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	var res ocr.Result
+	if fEng, ok := eng.(interface {
+		RecognizeFile(context.Context, string, []string) (ocr.Result, error)
+	}); ok {
+		res, err = fEng.RecognizeFile(ctx, imgPath, cfg.OCRLanguages)
+	} else {
+		f, openErr := os.Open(imgPath)
+		if openErr != nil {
+			log.Fatalf("open image: %v", openErr)
+		}
+		defer f.Close()
+		img, _, decErr := image.Decode(f)
+		if decErr != nil {
+			log.Fatalf("decode image: %v", decErr)
+		}
+		res, err = eng.Recognize(ctx, img, cfg.OCRLanguages)
+	}
+	if err != nil {
+		log.Fatalf("ocr failed: %v", err)
+	}
+	printJSON(res)
+}
+
+func runSearch(args []string) {
+	fs := flag.NewFlagSet("search", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "path to config.json")
+	dataDir := fs.String("data-dir", "", "override data directory")
+	query := fs.String("q", "", "keyword or phrase (supports mixed CJK/English & multilingual)")
+	appName := fs.String("app", "", "filter by app name")
+	startStr := fs.String("start", "", "optional RFC3339 start time")
+	endStr := fs.String("end", "", "optional RFC3339 end time")
+	limit := fs.Int("limit", 20, "max results (1..100)")
+	noDedupe := fs.Bool("no-dedupe", false, "disable duplicate-text result merging")
+	_ = fs.Parse(args)
+	q := *query
+	if q == "" && fs.NArg() > 0 {
+		q = fs.Arg(0)
+	}
+
+	cfg, err := loadConfigWithFlags(*cfgPath, *dataDir)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+	db, err := index.Open(context.Background(), cfg.DBPath())
+	if err != nil {
+		log.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	var startMs, endMs int64
+	if *startStr != "" {
+		t, err := time.Parse(time.RFC3339, *startStr)
+		if err != nil {
+			log.Fatalf("invalid --start: %v", err)
+		}
+		startMs = t.UnixMilli()
+	}
+	if *endStr != "" {
+		t, err := time.Parse(time.RFC3339, *endStr)
+		if err != nil {
+			log.Fatalf("invalid --end: %v", err)
+		}
+		endMs = t.UnixMilli()
+	}
+	hits, err := index.SearchFrames(context.Background(), db, index.SearchOptions{
+		Query:       q,
+		StartTimeMs: startMs,
+		EndTimeMs:   endMs,
+		AppName:     *appName,
+		Limit:       *limit,
+		NoDedupe:    *noDedupe,
+	})
+	if err != nil {
+		log.Fatalf("search failed: %v", err)
+	}
+	printJSON(hits)
+}
+
+func runTimeline(args []string) {
+	fs := flag.NewFlagSet("timeline", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "path to config.json")
+	dataDir := fs.String("data-dir", "", "override data directory")
+	date := fs.String("date", time.Now().Format("2006-01-02"), "local date (YYYY-MM-DD)")
+	tz := fs.String("tz", "", "optional IANA timezone name")
+	minBlockSec := fs.Int("min-block-sec", 30, "merge flicker blocks shorter than N seconds")
+	_ = fs.Parse(args)
+
+	cfg, err := loadConfigWithFlags(*cfgPath, *dataDir)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+	db, err := index.Open(context.Background(), cfg.DBPath())
+	if err != nil {
+		log.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	blocks, err := index.GetDailyTimeline(context.Background(), db, *date, *tz, *minBlockSec)
+	if err != nil {
+		log.Fatalf("timeline failed: %v", err)
+	}
+	printJSON(blocks)
+}
+
+func openOptionalQueryService(cfgPath, dataDir string) (clmcp.QueryService, func()) {
+	cfg, err := loadConfigWithFlags(cfgPath, dataDir)
+	if err != nil {
+		return nil, func() {}
+	}
+	if _, err := os.Stat(cfg.DBPath()); err != nil {
+		return nil, func() {}
+	}
+	db, err := index.Open(context.Background(), cfg.DBPath())
+	if err != nil {
+		return nil, func() {}
+	}
+	return index.NewQueryService(db, cfg), func() { _ = db.Close() }
+}
+
 func printJSON(v any) {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
@@ -295,5 +489,5 @@ func printJSON(v any) {
 }
 
 func printUsage() {
-	fmt.Println("Usage: screenlog-client <version|config|check-permission|record|status|prune|recover|mcp-stdio|serve-stub>")
+	fmt.Println("Usage: screenlog-client <version|config|check-permission|record|status|ocr|search|timeline|prune|recover|mcp-stdio|serve-stub>")
 }

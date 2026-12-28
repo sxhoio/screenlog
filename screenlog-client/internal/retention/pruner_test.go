@@ -77,7 +77,8 @@ func TestPruneExpiredAndDiskCap(t *testing.T) {
 	oldTime := now.Add(-10 * time.Minute)
 	_ = os.Chtimes(pOrphan, oldTime, oldTime)
 
-	// Measure baseline directory size with all 3 segments + SQLite WAL overhead.
+	// Checkpoint WAL first so baseline measures actual data + active segments.
+	_ = index.CheckpointWAL(context.Background(), db)
 	totalBefore, err := DirSize(dir)
 	if err != nil {
 		t.Fatal(err)

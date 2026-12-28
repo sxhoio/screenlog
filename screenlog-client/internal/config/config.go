@@ -52,8 +52,13 @@ type Config struct {
 	EncryptLocal      bool        `json:"encrypt_local"`
 	FFmpegPath        string      `json:"ffmpeg_path,omitempty"`
 	HelperPath        string      `json:"helper_path,omitempty"`
-	OCRMode           OCRMode     `json:"ocr_mode"`
-	OCRLanguages      []string    `json:"ocr_languages"`
+	OCRMode            OCRMode  `json:"ocr_mode"`
+	OCREnabled         bool     `json:"ocr_enabled"`
+	OCRAutoDetectLang  bool     `json:"ocr_auto_detect_lang"`
+	OCRWorkers         int      `json:"ocr_workers"`
+	OCRQueueSize       int      `json:"ocr_queue_size"`
+	OCRMergeDuplicates bool     `json:"ocr_merge_duplicates"`
+	OCRLanguages       []string `json:"ocr_languages"`
 	ExcludedApps      []string    `json:"excluded_apps"`
 	ExcludedBundleIDs []string    `json:"excluded_bundle_ids,omitempty"`
 	StorageMode       StorageMode `json:"storage_mode"`
@@ -101,8 +106,13 @@ func DefaultConfig() Config {
 		RetentionDays:    30,
 		MaxDiskBytes:     20 * 1024 * 1024 * 1024, // 20 GiB default cap
 		MinFreeDiskBytes: 2 * 1024 * 1024 * 1024,  // 2 GiB safety floor
-		OCRMode:          OCRLocalVision,
-		OCRLanguages:     []string{"zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"},
+		OCRMode:            OCRLocalVision,
+		OCREnabled:         true,
+		OCRAutoDetectLang:  true,
+		OCRWorkers:         1,
+		OCRQueueSize:       8,
+		OCRMergeDuplicates: true,
+		OCRLanguages:       []string{"zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"},
 		ExcludedApps: []string{
 			"1Password",
 			"Bitwarden",
