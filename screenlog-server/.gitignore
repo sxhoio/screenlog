@@ -1,0 +1,21 @@
+# Binaries and build outputs
+bin/
+dist/
+*.exe
+*.dll
+*.dylib
+*.so
+*.test
+*.out
+
+# Local runtime data & secrets
+data/
+*.db
+*.db-wal
+*.db-shm
+*.mp4
+*.enc
+*.key
+.env
+config.local.json
+.DS_Store
