@@ -64,9 +64,11 @@ type Config struct {
 	StorageMode       StorageMode `json:"storage_mode"`
 	LocalBackupDir    string      `json:"local_backup_dir,omitempty"`
 	KeyID             string      `json:"key_id,omitempty"`
-	ServerURL         string      `json:"server_url,omitempty"`
-	ServerTokenEnv    string      `json:"server_token_env,omitempty"`
-	MCPHTTPAddr       string      `json:"mcp_http_addr"` // Must stay 127.0.0.1 loopback.
+	ServerURL           string      `json:"server_url,omitempty"`
+	ServerTokenEnv      string      `json:"server_token_env,omitempty"`
+	ServerSyncIndex     bool        `json:"server_sync_index,omitempty"`
+	ServerPartSizeBytes int64       `json:"server_part_size_bytes,omitempty"`
+	MCPHTTPAddr         string      `json:"mcp_http_addr"` // Must stay 127.0.0.1 loopback.
 	WebUIAddr         string      `json:"webui_addr"`    // Must stay 127.0.0.1 loopback.
 	S3                S3Config    `json:"s3,omitempty"`
 	GDrive            GDriveCfg   `json:"gdrive,omitempty"`
@@ -220,6 +222,14 @@ func (c Config) Validate() error {
 	case "", StorageLocal, StorageS3, StorageGDrive, StorageRelay:
 	default:
 		return fmt.Errorf("unsupported storage_mode %q", c.StorageMode)
+	}
+	if u := strings.TrimSpace(c.ServerURL); u != "" {
+		if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+			return fmt.Errorf("server_url must start with http:// or https://, got %q", c.ServerURL)
+		}
+	}
+	if c.ServerPartSizeBytes < 0 {
+		return fmt.Errorf("server_part_size_bytes must be >= 0, got %d", c.ServerPartSizeBytes)
 	}
 	for _, addr := range []string{c.MCPHTTPAddr, c.WebUIAddr} {
 		if addr != "" && !strings.HasPrefix(addr, "127.0.0.1:") && !strings.HasPrefix(addr, "localhost:") && !strings.HasPrefix(addr, "[::1]:") {

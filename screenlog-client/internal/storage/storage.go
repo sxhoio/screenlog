@@ -297,7 +297,12 @@ func BuildBackendFromConfig(cfg config.Config) (Backend, error) {
 			TokenFile:    tokenFile,
 		})
 	case config.StorageRelay:
-		return nil, fmt.Errorf("%w: relay backend is handled by screenlog-server integration (card 7)", ErrPermanent)
+		tokenEnv := defaultStr(cfg.ServerTokenEnv, "SCREENLOG_SERVER_TOKEN")
+		return NewRelayBackend(RelayConfig{
+			ServerURL:     cfg.ServerURL,
+			Token:         os.Getenv(tokenEnv),
+			PartSizeBytes: cfg.ServerPartSizeBytes,
+		})
 	default:
 		return nil, fmt.Errorf("%w: unsupported storage mode %q", ErrPermanent, cfg.StorageMode)
 	}

@@ -611,6 +611,8 @@
       $("setGDriveClientID").value = gd.client_id || "";
       $("setGDriveFolderID").value = gd.folder_id || "";
       $("setServerURL").value = cfg.server_url || "";
+      $("setServerTokenEnv").value = cfg.server_token_env || "";
+      $("setServerSyncIndex").checked = !!cfg.server_sync_index;
       $("setMCPAddr").value = cfg.mcp_http_addr || "127.0.0.1:47890";
     } catch (err) {
       $("saveStatus").textContent = `加载设置失败: ${err.message}`;
@@ -655,6 +657,8 @@
         folder_id: $("setGDriveFolderID").value.trim(),
       },
       server_url: $("setServerURL").value.trim(),
+      server_token_env: $("setServerTokenEnv").value.trim(),
+      server_sync_index: $("setServerSyncIndex").checked,
       mcp_http_addr: $("setMCPAddr").value.trim(),
     };
     if (!$("setAutostart").disabled) {

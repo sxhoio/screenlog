@@ -1007,7 +1007,7 @@ func printJSON(v any) {
 
 func shouldStartUploader(cfg config.Config) bool {
 	switch cfg.StorageMode {
-	case config.StorageS3, config.StorageGDrive:
+	case config.StorageS3, config.StorageGDrive, config.StorageRelay:
 		return true
 	case "", config.StorageLocal:
 		return strings.TrimSpace(cfg.LocalBackupDir) != ""
@@ -1064,14 +1064,17 @@ func runStorageStatus(args []string) {
 	}
 
 	out := map[string]any{
-		"storage_mode":     cfg.StorageMode,
-		"local_backup_dir": cfg.LocalBackupDir,
-		"encryption_mode":  cfg.EncryptionMode,
-		"encrypt_local":    cfg.EncryptLocal,
-		"master_key_ready": keyReady,
-		"s3_bucket":        cfg.S3.Bucket,
-		"s3_endpoint":      cfg.S3.Endpoint,
-		"gdrive_client_id": cfg.GDrive.ClientID != "",
+		"storage_mode":      cfg.StorageMode,
+		"local_backup_dir":  cfg.LocalBackupDir,
+		"encryption_mode":   cfg.EncryptionMode,
+		"encrypt_local":     cfg.EncryptLocal,
+		"master_key_ready":  keyReady,
+		"s3_bucket":         cfg.S3.Bucket,
+		"s3_endpoint":       cfg.S3.Endpoint,
+		"gdrive_client_id":  cfg.GDrive.ClientID != "",
+		"server_url":        cfg.ServerURL,
+		"server_token_env":  cfg.ServerTokenEnv,
+		"server_sync_index": cfg.ServerSyncIndex,
 	}
 	if _, err := os.Stat(cfg.DBPath()); err == nil {
 		if db, err := index.OpenReadOnly(context.Background(), cfg.DBPath()); err == nil {

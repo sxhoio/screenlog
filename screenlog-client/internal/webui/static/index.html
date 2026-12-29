@@ -304,8 +304,22 @@
               <input type="text" id="setServerURL" placeholder="http://127.0.0.1:48080" />
             </label>
             <label class="field">
+              <span>服务端令牌环境变量名</span>
+              <input type="text" id="setServerTokenEnv" placeholder="SCREENLOG_SERVER_TOKEN" />
+            </label>
+            <label class="field">
               <span>MCP HTTP 监听（仅回环）</span>
               <input type="text" id="setMCPAddr" placeholder="127.0.0.1:47890" />
+            </label>
+          </div>
+          <div class="field-row">
+            <div>
+              <div class="field-label">同步 OCR 索引到自建服务端</div>
+              <div class="field-help">开启后服务端 Web 时间轴与服务端 MCP 可跨设备搜索（视频分段仍全程客户端 E2EE 加密；令牌仅从环境变量读取）</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="setServerSyncIndex" />
+              <span class="slider"></span>
             </label>
           </div>
         </div>

@@ -79,6 +79,8 @@ type SegmentUploadInitResponse struct {
 	AlreadySaved bool     `json:"already_saved,omitempty"`
 	Received     []int    `json:"received_parts,omitempty"`
 	ExpiresAt    string   `json:"expires_at"`
+	StorageState string   `json:"storage_state,omitempty"`
+	RemoteKey    string   `json:"remote_key,omitempty"`
 	Warnings     []string `json:"warnings,omitempty"`
 }
 

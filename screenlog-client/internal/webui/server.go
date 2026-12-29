@@ -457,9 +457,11 @@ type settingsPatch struct {
 	StorageMode        *string  `json:"storage_mode"`
 	LocalBackupDir     *string  `json:"local_backup_dir"`
 	KeyID              *string  `json:"key_id"`
-	ServerURL          *string  `json:"server_url"`
-	ServerTokenEnv     *string  `json:"server_token_env"`
-	MCPHTTPAddr        *string  `json:"mcp_http_addr"`
+	ServerURL           *string  `json:"server_url"`
+	ServerTokenEnv      *string  `json:"server_token_env"`
+	ServerSyncIndex     *bool    `json:"server_sync_index"`
+	ServerPartSizeBytes *int64   `json:"server_part_size_bytes"`
+	MCPHTTPAddr         *string  `json:"mcp_http_addr"`
 	WebUIAddr          *string  `json:"webui_addr"`
 	EncryptionMode     *string  `json:"encryption_mode"`
 	S3                 *struct {
@@ -551,6 +553,12 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if patch.ServerTokenEnv != nil {
 		next.ServerTokenEnv = strings.TrimSpace(*patch.ServerTokenEnv)
+	}
+	if patch.ServerSyncIndex != nil {
+		next.ServerSyncIndex = *patch.ServerSyncIndex
+	}
+	if patch.ServerPartSizeBytes != nil {
+		next.ServerPartSizeBytes = *patch.ServerPartSizeBytes
 	}
 	if patch.MCPHTTPAddr != nil {
 		next.MCPHTTPAddr = strings.TrimSpace(*patch.MCPHTTPAddr)
