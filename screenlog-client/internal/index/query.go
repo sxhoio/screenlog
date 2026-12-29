@@ -424,6 +424,20 @@ func (q *QueryService) GetMoment(ctx context.Context, timestamp string, windowSe
 }
 
 func (q *QueryService) SearchFrames(ctx context.Context, query, startTime, endTime, appName string, limit int) ([]contracts.FrameRecord, error) {
+	hits, err := q.SearchHits(ctx, query, startTime, endTime, appName, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]contracts.FrameRecord, len(hits))
+	for i, h := range hits {
+		out[i] = h.FrameRecord
+	}
+	return out, nil
+}
+
+// SearchHits preserves duplicate-merge metadata (RepeatCount, EndTime, Rank)
+// for compact AI-friendly MCP search responses.
+func (q *QueryService) SearchHits(ctx context.Context, query, startTime, endTime, appName string, limit int) ([]SearchHit, error) {
 	var startMs, endMs int64
 	if strings.TrimSpace(startTime) != "" {
 		t, err := time.Parse(time.RFC3339, strings.TrimSpace(startTime))
@@ -439,25 +453,54 @@ func (q *QueryService) SearchFrames(ctx context.Context, query, startTime, endTi
 		}
 		endMs = t.UnixMilli()
 	}
-	hits, err := SearchFrames(ctx, q.db, SearchOptions{
+	return SearchFrames(ctx, q.db, SearchOptions{
 		Query:       query,
 		StartTimeMs: startMs,
 		EndTimeMs:   endMs,
 		AppName:     appName,
 		Limit:       limit,
 	})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]contracts.FrameRecord, len(hits))
-	for i, h := range hits {
-		out[i] = h.FrameRecord
-	}
-	return out, nil
 }
 
 func (q *QueryService) GetDailyTimeline(ctx context.Context, date, timezone string, minBlockSec int) ([]contracts.TimelineBlock, error) {
 	return GetDailyTimeline(ctx, q.db, date, timezone, minBlockSec)
+}
+
+// GetPauseEvents returns pause/resume audit rows for the requested local date.
+func (q *QueryService) GetPauseEvents(ctx context.Context, date, timezone string) ([]PauseEventRow, error) {
+	loc := time.Local
+	if strings.TrimSpace(timezone) != "" {
+		l, err := time.LoadLocation(strings.TrimSpace(timezone))
+		if err != nil {
+			return nil, fmt.Errorf("invalid timezone %q: %w", timezone, err)
+		}
+		loc = l
+	}
+	dayStart, err := time.ParseInLocation("2006-01-02", date, loc)
+	if err != nil {
+		return nil, fmt.Errorf("invalid date %q (expected YYYY-MM-DD): %w", date, err)
+	}
+	startMs := dayStart.UnixMilli()
+	endMs := dayStart.Add(24*time.Hour).UnixMilli() - 1
+	rows, err := q.db.QueryContext(ctx, `
+		SELECT id, ts_ms, state, reason
+		FROM pause_events
+		WHERE ts_ms BETWEEN ? AND ?
+		ORDER BY ts_ms ASC, id ASC
+	`, startMs, endMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PauseEventRow
+	for rows.Next() {
+		var e PauseEventRow
+		if err := rows.Scan(&e.ID, &e.TSMs, &e.State, &e.Reason); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 func (q *QueryService) GetStatus(ctx context.Context) (map[string]any, error) {
@@ -465,11 +508,14 @@ func (q *QueryService) GetStatus(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	var queueDepth int
+	_ = q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM upload_queue WHERE status IN ('pending', 'uploading', 'failed')`).Scan(&queueDepth)
 	return map[string]any{
-		"data_dir":       q.cfg.DataDir,
-		"retention_days": q.cfg.RetentionDays,
-		"disk_cap_bytes": q.cfg.MaxDiskBytes,
-		"ocr_mode":       q.cfg.OCRMode,
-		"index":          st,
+		"data_dir":           q.cfg.DataDir,
+		"retention_days":     q.cfg.RetentionDays,
+		"disk_cap_bytes":     q.cfg.MaxDiskBytes,
+		"ocr_mode":           string(q.cfg.OCRMode),
+		"upload_queue_depth": queueDepth,
+		"index":              st,
 	}, nil
 }

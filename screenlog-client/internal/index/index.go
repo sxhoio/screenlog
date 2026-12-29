@@ -129,6 +129,31 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	return db, nil
 }
 
+// OpenReadOnly opens an existing SQLite index database strictly for read queries
+// (PRAGMA query_only = ON, busy_timeout = 5000) without running schema DDL or
+// write migrations, avoiding lock contention with a live recorder process.
+func OpenReadOnly(ctx context.Context, path string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite read-only: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(ctx, `
+		PRAGMA busy_timeout = 5000;
+		PRAGMA query_only = ON;
+	`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("configure read-only sqlite: %w", err)
+	}
+	// Verify the core table exists so uninitialized files fail cleanly.
+	var name string
+	if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'frames'`).Scan(&name); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("index database not initialized: %w", err)
+	}
+	return db, nil
+}
+
 func migrateSchema(ctx context.Context, db *sql.DB) error {
 	existing, err := tableColumns(ctx, db, "frames")
 	if err != nil {

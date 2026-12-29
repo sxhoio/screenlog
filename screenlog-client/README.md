@@ -6,7 +6,7 @@ See `../docs/ARCHITECTURE.md` for full design, benchmark data, API contracts, an
 
 ## Layout
 
-- `cmd/screenlog-client/` — CLI entrypoint (`run`, `serve`, `version`, `config`, `check-permission`, `record`, `status`, `ocr`, `search`, `timeline`, `prune`, `recover`, `mcp-stdio`, `serve-stub`)
+- `cmd/screenlog-client/` — CLI entrypoint (`run`, `serve`, `version`, `config`, `check-permission`, `record`, `status`, `ocr`, `search`, `timeline`, `prune`, `recover`, `mcp-stdio`, `mcp-http`, `serve-stub`)
 - `internal/config/` — runtime configuration loading/validation & defaults (30-day retention, 20 GiB cap, 2 GiB free-space floor, excluded apps/bundle IDs, OCR queue settings, configurable Google Drive client ID)
 - `internal/contracts/` — client-server wire contracts (`v1`)
 - `internal/capture/` — capture interface, `dHash64` deduplicator, excluded-app filter, multi-reason pause state machine, and macOS Swift helper supervisor
@@ -17,7 +17,7 @@ See `../docs/ARCHITECTURE.md` for full design, benchmark data, API contracts, an
 - `internal/retention/` — retention-age and disk-cap oldest-first pruner (with orphan cleanup and incremental vacuum)
 - `internal/recorder/` — background recorder pipeline with integrated async OCR queue, single-instance lock, crash recovery journal, and status snapshot
 - `internal/storage/` — storage backend interface (`local`, `s3`, `gdrive`, `relay`)
-- `internal/mcp/` — MCP server (`stdio` + `127.0.0.1` Streamable HTTP) using official Go SDK
+- `internal/mcp/` — compact, AI-friendly MCP server (`stdio` + loopback-only `127.0.0.1` Streamable HTTP) using official Go SDK with strict `Host`/`Origin` DNS-rebinding guards
 - `internal/autostart/` — OS launch-at-login manager (macOS `~/Library/LaunchAgents/com.screenlog.client.plist`; Windows Run registry stub unverified)
 - `internal/tray/` — menu bar / system tray controller (macOS `NSStatusItem` via `screenlog-darwin-helper --tray`; Windows `Shell_NotifyIconW` stub unverified)
 - `internal/webui/` — minimalist localhost-only (`127.0.0.1`) timeline, keyword search, and settings web UI with hardware/ffmpeg JPEG frame extraction, LRU cache, and CSRF origin guard
@@ -35,3 +35,103 @@ swiftc -O -o bin/screenlog-darwin-helper platform/darwin/helper/main.swift \
 go test -race ./...
 go build -ldflags="-s -w" -o bin/screenlog-client ./cmd/screenlog-client
 ```
+
+## MCP Server Integration
+
+`screenlog-client` exposes a local MCP server over both **stdio** and **loopback-only Streamable HTTP** (`127.0.0.1` / `[::1]` / `localhost`). Standalone `mcp-stdio` and `mcp-http` open `index.db` in read-only mode (`PRAGMA query_only = ON`) so they never contend with or mutate the active recorder.
+
+### Tools (Compact, AI-Friendly Output)
+
+All tools are marked `readOnlyHint: true`, deduplicate repeated OCR lines/frames, cap text sizes to stay token-efficient, and return both concise human-readable text (`content`) and a compact JSON object (`structuredContent`).
+
+| Tool | Purpose | Key Parameters |
+| --- | --- | --- |
+| `screenlog_get_moment` | Ask what was on screen at a specific timestamp | `timestamp` (RFC3339, required), `window_sec` (default `60`, max `3600`), `max_chars` (default `1200`, max `4000`) |
+| `screenlog_search` | Full-text keyword search (CJK + English + multilingual) with duplicate merging and centered snippets | `query` (required), `start_time`, `end_time`, `app_name`, `limit` (default `20`, max `100`), `snippet_chars` (default `200`, max `600`) |
+| `screenlog_daily_timeline` | Merged, deduplicated daily activity timeline with per-app duration totals and pause intervals | `date` (`YYYY-MM-DD`, required), `timezone` (IANA, default local), `min_block_sec` (default `30`), `max_blocks` (default `80`), `max_summary_chars` (default `160`) |
+| `screenlog_status` | Index counts, OCR dedup metrics, retention/disk cap, and upload queue depth | none |
+
+### Starting the Server
+
+```sh
+# 1) stdio transport (recommended for desktop AI clients; stdout is strictly JSON-RPC)
+screenlog-client mcp-stdio
+# optional flags: --config /path/to/config.json --data-dir ~/.screenlog
+
+# 2) Standalone loopback Streamable HTTP server (default: http://127.0.0.1:47890/mcp)
+screenlog-client mcp-http
+# optional flags: --addr 127.0.0.1:47890 --data-dir ~/.screenlog --stateless --json-response
+# health check: GET http://127.0.0.1:47890/healthz
+```
+
+> Non-loopback bind addresses (such as `0.0.0.0:47890`, `:47890`, or LAN IPs) are refused. HTTP requests with non-loopback `Host` or `Origin` headers receive `403 Forbidden` to prevent browser DNS-rebinding attacks.
+> When `screenlog-client run` or `screenlog-client serve` is already running, `/mcp` is also mounted on the Web UI loopback address (default `http://127.0.0.1:47891/mcp`).
+
+### Client Setup Examples
+
+#### Desktop MCP Client (`stdio`)
+
+```json
+{
+  "mcpServers": {
+    "screenlog": {
+      "command": "/path/to/screenlog-client",
+      "args": ["mcp-stdio"]
+    }
+  }
+}
+```
+
+#### Cursor (`.cursor/mcp.json`, stdio or HTTP)
+
+```json
+{
+  "mcpServers": {
+    "screenlog": {
+      "command": "/path/to/screenlog-client",
+      "args": ["mcp-stdio"]
+    }
+  }
+}
+```
+
+Or connect to the running HTTP endpoint:
+
+```json
+{
+  "mcpServers": {
+    "screenlog": {
+      "url": "http://127.0.0.1:47890/mcp"
+    }
+  }
+}
+```
+
+#### CLI MCP Client (stdio or HTTP)
+
+Connect your MCP-compatible CLI client either via `stdio`:
+
+```sh
+/path/to/screenlog-client mcp-stdio
+```
+
+Or via Streamable HTTP (with `screenlog-client mcp-http` running):
+
+```sh
+http://127.0.0.1:47890/mcp
+```
+
+#### Quick `curl` Check (stateless JSON mode)
+
+Start `screenlog-client mcp-http --stateless --json-response`, then:
+
+```sh
+curl -s http://127.0.0.1:47890/healthz
+
+curl -s -X POST http://127.0.0.1:47890/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
+*(If your recordings are stored in a custom folder, append `"--data-dir", "/your/path"` to the stdio `args` or pass `--data-dir /your/path` when launching `mcp-http`.)*

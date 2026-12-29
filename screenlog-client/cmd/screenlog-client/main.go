@@ -11,6 +11,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -82,6 +83,8 @@ func main() {
 		if err := clmcp.RunStdio(ctx, qs); err != nil {
 			log.Fatalf("mcp-stdio failed: %v", err)
 		}
+	case "mcp-http":
+		runMCPHTTP(os.Args[2:])
 	case "run":
 		runApp(os.Args[2:])
 	case "serve", "serve-stub":
@@ -493,9 +496,7 @@ func runApp(args []string) {
 }
 
 func isLoopbackAddr(addr string) bool {
-	return strings.HasPrefix(addr, "127.0.0.1:") ||
-		strings.HasPrefix(addr, "localhost:") ||
-		strings.HasPrefix(addr, "[::1]:")
+	return clmcp.IsLoopbackListenAddr(addr)
 }
 
 func runRecord(args []string) {
@@ -848,16 +849,87 @@ func runTimeline(args []string) {
 	printJSON(blocks)
 }
 
+func runMCPHTTP(args []string) {
+	fs := flag.NewFlagSet("mcp-http", flag.ExitOnError)
+	defCfg := config.DefaultConfig()
+	addr := fs.String("addr", "", "loopback listen address (default from config: 127.0.0.1:47890)")
+	cfgPath := fs.String("config", "", "path to config.json")
+	dataDir := fs.String("data-dir", "", "override data directory")
+	stateless := fs.Bool("stateless", false, "run Streamable HTTP MCP in stateless mode (no Mcp-Session-Id)")
+	jsonResp := fs.Bool("json-response", false, "return application/json instead of text/event-stream")
+	_ = fs.Parse(args)
+
+	cfg, err := loadConfigWithFlags(*cfgPath, *dataDir)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+	listenAddr := cfg.MCPHTTPAddr
+	if *addr != "" {
+		listenAddr = *addr
+	}
+	if listenAddr == "" {
+		listenAddr = defCfg.MCPHTTPAddr
+	}
+	if !isLoopbackAddr(listenAddr) {
+		log.Fatalf("refusing to listen on non-loopback address %q (only 127.0.0.1 / [::1] / localhost allowed)", listenAddr)
+	}
+
+	qs, cleanup := openOptionalQueryService(*cfgPath, *dataDir)
+	defer cleanup()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"service":  "screenlog-client-mcp",
+			"status":   "ok",
+			"endpoint": "/mcp",
+		})
+	})
+	mux.Handle("/mcp", clmcp.NewLoopbackHTTPHandlerWithOptions(qs, clmcp.HTTPOptions{
+		Stateless:    *stateless,
+		JSONResponse: *jsonResp,
+	}))
+
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		log.Fatalf("listen %s: %v", listenAddr, err)
+	}
+	defer ln.Close()
+
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+
+	log.Printf("screenlog-client MCP HTTP listening on http://%s/mcp (data_dir=%s, stateless=%v, json_response=%v)",
+		ln.Addr().String(), cfg.DataDir, *stateless, *jsonResp)
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}
+
 func openOptionalQueryService(cfgPath, dataDir string) (clmcp.QueryService, func()) {
 	cfg, err := loadConfigWithFlags(cfgPath, dataDir)
 	if err != nil {
+		log.Printf("WARNING: failed to load config: %v", err)
 		return nil, func() {}
 	}
 	if _, err := os.Stat(cfg.DBPath()); err != nil {
 		return nil, func() {}
 	}
-	db, err := index.Open(context.Background(), cfg.DBPath())
+	db, err := index.OpenReadOnly(context.Background(), cfg.DBPath())
 	if err != nil {
+		log.Printf("WARNING: index DB unavailable at %s: %v", cfg.DBPath(), err)
 		return nil, func() {}
 	}
 	return index.NewQueryService(db, cfg), func() { _ = db.Close() }
@@ -870,5 +942,5 @@ func printJSON(v any) {
 }
 
 func printUsage() {
-	fmt.Println("Usage: screenlog-client <run|serve|version|config|check-permission|record|status|ocr|search|timeline|prune|recover|mcp-stdio|serve-stub>")
+	fmt.Println("Usage: screenlog-client <run|serve|version|config|check-permission|record|status|ocr|search|timeline|prune|recover|mcp-stdio|mcp-http|serve-stub>")
 }
