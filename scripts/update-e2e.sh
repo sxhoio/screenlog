@@ -53,8 +53,8 @@ trap cleanup EXIT
 
 mkdir -p "$WORK/data" "$WORK/install" "$WORK/feed" "$WORK/keys" "$WORK/otherkeys"
 (cd "$CLIENT" && go build -o "$WORK/release-tool" ./cmd/screenlog-release)
-"$WORK/release-tool" keygen "$(native "$WORK/keys")"
-"$WORK/release-tool" keygen "$(native "$WORK/otherkeys")"
+MSYS2_ARG_CONV_EXCL='*' "$WORK/release-tool" keygen "$(native "$WORK/keys")"
+MSYS2_ARG_CONV_EXCL='*' "$WORK/release-tool" keygen "$(native "$WORK/otherkeys")"
 
 build() { # VERSION OUTDIR
   GO_TAGS=updatetest SKIP_DMG=1 bash "$ROOT/packaging/$OS/build.sh" "$1" "$2"
@@ -76,7 +76,7 @@ fi
 publish() { # VERSION PACKAGE_PATH KEYDIR
   rm -rf "$WORK/feed"/*
   cp "$2" "$WORK/feed/"
-  SCREENLOG_UPDATE_PRIVATE_KEY="$(cat "$3/update.key")" "$WORK/release-tool" manifest \
+  MSYS2_ARG_CONV_EXCL='*' SCREENLOG_UPDATE_PRIVATE_KEY="$(cat "$3/update.key")" "$WORK/release-tool" manifest \
     -version "$1" -public-key "$(cat "$3/update.pub")" -out "$(native "$WORK/feed")" \
     "$PLATFORM=$(native "$WORK/feed/$(basename "$2")")"
 }

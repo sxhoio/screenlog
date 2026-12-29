@@ -54,7 +54,7 @@ func Sign(priv ed25519.PrivateKey, manifest []byte) string {
 // ParseManifest verifies the signature first and only then parses.
 func ParseManifest(data, sig []byte, publicKeyB64 string) (Manifest, error) {
 	var m Manifest
-	pub, err := base64.StdEncoding.DecodeString(publicKeyB64)
+	pub, err := base64.StdEncoding.DecodeString(strings.TrimSpace(publicKeyB64))
 	if err != nil || len(pub) != ed25519.PublicKeySize {
 		return m, errors.New("update: invalid public key")
 	}

@@ -69,7 +69,7 @@ jobs:
             if ! "$@" >"$log" 2>&1; then
               cat "$log"
               local msg
-              msg="$(tail -n 20 "$log" | sed 's/%/%25/g; s/\r//g' | tr '\n' ' ' | cut -c1-1000)"
+              msg="$(tail -n 20 "$log" | sed 's/%/%25/g; s/\r//g' | tr '\n' ' ' | tail -c 900)"
               echo "::error title=${label}::${msg}"
               exit 1
             fi
@@ -91,7 +91,7 @@ jobs:
             if ! "$@" >"$log" 2>&1; then
               cat "$log"
               local msg
-              msg="$(tail -n 20 "$log" | sed 's/%/%25/g; s/\r//g' | tr '\n' ' ' | cut -c1-1000)"
+              msg="$(tail -n 20 "$log" | sed 's/%/%25/g; s/\r//g' | tr '\n' ' ' | tail -c 900)"
               echo "::error title=${label}::${msg}"
               exit 1
             fi
@@ -150,7 +150,7 @@ jobs:
           log="$RUNNER_TEMP/update-e2e.log"
           if ! bash scripts/update-e2e.sh >"$log" 2>&1; then
             cat "$log"
-            msg="$(tail -n 25 "$log" | sed 's/%/%25/g; s/\r//g' | tr '\n' ' ' | cut -c1-1000)"
+            msg="$(tail -n 25 "$log" | sed 's/%/%25/g; s/\r//g' | tr '\n' ' ' | tail -c 900)"
             echo "::error title=update-e2e::${msg}"
             exit 1
           fi
