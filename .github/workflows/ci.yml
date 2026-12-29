@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server-linux:
+    name: Server (linux)
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: screenlog-server/go.mod
+          cache-dependency-path: screenlog-server/go.sum
+
+      - name: Vet, test, and build server
+        working-directory: screenlog-server
+        run: |
+          go vet ./...
+          go test ./...
+          go build -trimpath -o /tmp/screenlog-server ./cmd/screenlog-server
+
+  desktop:
+    name: Build & test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: screenlog-client/go.mod
+          cache-dependency-path: |
+            screenlog-client/go.sum
+            screenlog-server/go.sum
+
+      - name: Vet, test, and build server
+        working-directory: screenlog-server
+        shell: bash
+        run: |
+          go vet ./...
+          go test ./...
+          go build -trimpath -o "$RUNNER_TEMP/screenlog-server" ./cmd/screenlog-server
+
+      - name: Vet, test, and build client tools
+        working-directory: screenlog-client
+        shell: bash
+        run: |
+          go vet ./...
+          go test ./...
+          go build -trimpath -o "$RUNNER_TEMP/screenlog-client" ./cmd/screenlog-client
+          go build -trimpath -o "$RUNNER_TEMP/screenlog-release" ./cmd/screenlog-release
+
+      - name: Ensure Windows packaging tools
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          if [[ ! -f "$ISCC" ]]; then
+            choco install innosetup --no-progress -y
+          fi
+          command -v 7z >/dev/null || choco install 7zip --no-progress -y
+          test -f "$ISCC"
+
+      - name: Build macOS app and dmg (ad-hoc)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          SIGN_IDENTITY: "-"
+        run: |
+          bash packaging/macos/build.sh 0.0.1 "$RUNNER_TEMP/dist"
+          codesign --verify --deep --strict "$RUNNER_TEMP/dist/ScreenLog.app"
+          test -f "$RUNNER_TEMP/dist/ScreenLog-0.0.1.dmg"
+          test -f "$RUNNER_TEMP/dist/ScreenLog-0.0.1-macos.zip"
+
+      - name: Build Windows installer and smoke-test install
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          bash packaging/windows/build.sh 0.0.1 "$RUNNER_TEMP/dist"
+          INSTALLER="$RUNNER_TEMP/dist/ScreenLog-Setup-0.0.1.exe"
+          test -f "$INSTALLER"
+          test -f "$RUNNER_TEMP/dist/ScreenLog-0.0.1-windows.zip"
+          INSTALL_DIR="$RUNNER_TEMP/screenlog-install"
+          mkdir -p "$INSTALL_DIR"
+          MSYS2_ARG_CONV_EXCL='*' "$INSTALLER" \
+            /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/DIR=$(cygpath -w "$INSTALL_DIR")"
+          test -f "$INSTALL_DIR/ScreenLog.exe"
+          test -f "$INSTALL_DIR/unins000.exe"
+          "$INSTALL_DIR/unins000.exe" //VERYSILENT //SUPPRESSMSGBOXES //NORESTART
+          sleep 2
+
+      - name: Run auto-update end-to-end test
+        shell: bash
+        env:
+          SIGN_IDENTITY: "-"
+        run: bash scripts/update-e2e.sh
