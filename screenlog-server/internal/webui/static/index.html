@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ScreenLog Server — 时间轴与搜索</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23181817'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%234c82ff'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <div class="auth-gate" id="authGate">
+    <form class="auth-card" id="authForm">
+      <div class="brand"><span class="brand-dot"></span><span>ScreenLog Server</span></div>
+      <p class="auth-desc">输入服务端 Bearer Token（<code>SCREENLOG_SERVER_TOKEN</code>）以访问多设备时间轴与全文搜索。令牌仅保存在当前标签页内存中（<code>sessionStorage</code>）。</p>
+      <input type="password" id="tokenInput" placeholder="输入访问令牌…" autocomplete="off" required />
+      <button type="submit" class="btn-primary">连接</button>
+      <div class="auth-error hidden" id="authError"></div>
+    </form>
+  </div>
+
+  <div class="app hidden" id="appRoot">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand"><span class="brand-dot"></span><span>ScreenLog Server</span></div>
+        <select id="deviceSelect" class="select-sm" title="切换设备">
+          <option value="">全部设备</option>
+        </select>
+        <input type="date" id="datePicker" class="select-sm" title="选择日期" />
+      </div>
+      <form class="search-form" id="searchForm">
+        <input type="search" id="searchInput" placeholder="搜索跨设备 OCR 文本、应用或窗口…" autocomplete="off" />
+        <button type="submit" class="btn-ghost">搜索</button>
+      </form>
+      <div class="topbar-right">
+        <span class="pill" id="statusPill">—</span>
+        <button type="button" class="btn-ghost" id="logoutBtn">退出</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="panel timeline-panel">
+        <div class="panel-head">
+          <h2 id="listTitle">时间轴</h2>
+          <span class="muted" id="listMeta"></span>
+        </div>
+        <div class="date-chips" id="dateChips"></div>
+        <div class="list-body" id="listBody"></div>
+      </section>
+
+      <aside class="panel detail-panel">
+        <div class="panel-head">
+          <h2>详情</h2>
+          <button type="button" class="btn-ghost hidden" id="copyBtn">复制 OCR</button>
+        </div>
+        <div class="detail-body" id="detailBody">
+          <div class="empty">点击左侧任意时间块或搜索结果查看 OCR 原文与设备元数据。</div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

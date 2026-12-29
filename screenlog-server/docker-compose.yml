@@ -1,0 +1,43 @@
+services:
+  screenlog-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: screenlog-server
+    restart: unless-stopped
+    # Bound to loopback by default; place a TLS reverse proxy (Caddy/nginx) in front for remote access.
+    ports:
+      - "${SCREENLOG_BIND_ADDR:-127.0.0.1:48080}:48080"
+    environment:
+      SCREENLOG_LISTEN_ADDR: "0.0.0.0:48080"
+      SCREENLOG_DATA_DIR: "/data"
+      SCREENLOG_SERVER_TOKEN: "${SCREENLOG_SERVER_TOKEN:?Set SCREENLOG_SERVER_TOKEN in .env (e.g. openssl rand -hex 32)}"
+      SCREENLOG_OCR_ENGINE: "${SCREENLOG_OCR_ENGINE:-disabled}"
+      SCREENLOG_OCR_EXTERNAL_URL: "${SCREENLOG_OCR_EXTERNAL_URL:-}"
+      SCREENLOG_OCR_EXTERNAL_TOKEN_ENV: "${SCREENLOG_OCR_EXTERNAL_TOKEN_ENV:-}"
+      SCREENLOG_OCR_RETENTION_HOURS: "${SCREENLOG_OCR_RETENTION_HOURS:-0}"
+      SCREENLOG_RELAY_MODE: "${SCREENLOG_RELAY_MODE:-none}"
+      SCREENLOG_LOCAL_RELAY_DIR: "${SCREENLOG_LOCAL_RELAY_DIR:-}"
+      SCREENLOG_S3_ENDPOINT: "${SCREENLOG_S3_ENDPOINT:-}"
+      SCREENLOG_S3_REGION: "${SCREENLOG_S3_REGION:-}"
+      SCREENLOG_S3_BUCKET: "${SCREENLOG_S3_BUCKET:-}"
+      SCREENLOG_S3_PREFIX: "${SCREENLOG_S3_PREFIX:-screenlog/v1}"
+      SCREENLOG_S3_PATH_STYLE: "${SCREENLOG_S3_PATH_STYLE:-false}"
+      AWS_ACCESS_KEY_ID: "${AWS_ACCESS_KEY_ID:-}"
+      AWS_SECRET_ACCESS_KEY: "${AWS_SECRET_ACCESS_KEY:-}"
+      AWS_SESSION_TOKEN: "${AWS_SESSION_TOKEN:-}"
+      SCREENLOG_GDRIVE_CLIENT_ID: "${SCREENLOG_GDRIVE_CLIENT_ID:-}"
+      SCREENLOG_GDRIVE_FOLDER_ID: "${SCREENLOG_GDRIVE_FOLDER_ID:-}"
+      SCREENLOG_RETENTION_DAYS: "${SCREENLOG_RETENTION_DAYS:-30}"
+      SCREENLOG_MAX_DISK_BYTES: "${SCREENLOG_MAX_DISK_BYTES:-53687091200}"
+      SCREENLOG_ENABLE_WEB_UI: "${SCREENLOG_ENABLE_WEB_UI:-true}"
+    volumes:
+      - screenlog_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  screenlog_data:
