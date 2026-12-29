@@ -218,7 +218,7 @@ func extractWithFFmpeg(ctx context.Context, ffBin, inPath, outPath string, frame
 		"-hide_banner", "-loglevel", "error", "-y",
 		"-i", inPath,
 		"-vf", filter,
-		"-vsync", "0",
+		"-fps_mode", "passthrough",
 		"-frames:v", "1",
 		"-q:v", "4",
 		outPath,

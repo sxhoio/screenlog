@@ -2,7 +2,7 @@
 
 Standalone cross-platform desktop client for **ScreenLog**: captures screen changes, runs local OCR on uncompressed frames, encodes segmented video (`hevc_videotoolbox` / `libsvtav1`), indexes OCR text into local SQLite FTS5, encrypts segments client-side (`SLG1` AES-256-GCM), and exposes a local MCP server (`stdio` and `127.0.0.1` Streamable HTTP).
 
-See `../docs/ARCHITECTURE.md` for full design, benchmark data, API contracts, and encryption model.
+See `../docs/ARCHITECTURE.md` for full design, benchmark data, API contracts, and encryption model, and `../docs/USAGE.md` for one-click start/stop/verify scripts (`../scripts/start.sh`, `../scripts/stop.sh`, `../scripts/verify.sh`).
 
 ## Layout
 

@@ -348,7 +348,16 @@ func (u *Uploader) probeAndRecover(ctx context.Context) {
 	wasOffline := !u.online
 	u.mu.Unlock()
 	if !wasOffline {
-		return
+		// After a restart while offline, u.online starts true; still probe if
+		// pending rows are sitting in exponential backoff.
+		var backedOff int
+		_ = u.db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM upload_queue
+			WHERE backend = ? AND status = ? AND next_retry_ms > ?
+		`, u.backend.Name(), StatusPending, u.now().UnixMilli()).Scan(&backedOff)
+		if backedOff == 0 {
+			return
+		}
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

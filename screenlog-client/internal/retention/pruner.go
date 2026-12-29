@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"screenlog-client/internal/index"
@@ -86,6 +87,11 @@ func Prune(ctx context.Context, db *sql.DB, policy Policy) (Report, error) {
 	}
 
 	// 3. Enforce MaxDiskBytes by deleting oldest local segments first.
+	// Checkpoint WAL before measuring so uncheckpointed WAL pages do not
+	// cause unnecessary eviction of recent segments.
+	if policy.MaxDiskBytes > 0 {
+		_ = index.CheckpointWAL(ctx, db)
+	}
 	currentBytes, err := DirSize(policy.DataDir)
 	if err != nil {
 		return rep, fmt.Errorf("remeasure data dir: %w", err)
@@ -209,8 +215,8 @@ func removeOrphanSegments(segRoot string, activePaths map[string]bool, olderThan
 		}
 		// Keep manifest companions of active segments.
 		ext := filepath.Ext(path)
-		if ext == ".json" {
-			base := path[:len(path)-len(".manifest.json")]
+		if strings.HasSuffix(path, ".manifest.json") {
+			base := strings.TrimSuffix(path, ".manifest.json")
 			if len(base) > 0 && (activePaths[base] || activePaths[filepath.Clean(base)]) {
 				return nil
 			}

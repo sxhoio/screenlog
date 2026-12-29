@@ -120,7 +120,11 @@ func DefaultConfig() Config {
 		MinFreeDiskBytes: 2 * 1024 * 1024 * 1024,  // 2 GiB safety floor
 		OCRMode:            OCRLocalVision,
 		OCREnabled:         true,
-		OCRAutoDetectLang:  true,
+		// Disabled by default because VNRecognizeTextRequest.automaticallyDetectsLanguage
+		// can stall >90s on cold start on macOS 27.2.1; explicit multilingual OCRLanguages
+		// starts in <0.3s and processes 1080p frames in ~100-220ms. Users can opt in via
+		// config/Settings for automatic 33-language detection.
+		OCRAutoDetectLang:  false,
 		OCRWorkers:         1,
 		OCRQueueSize:       8,
 		OCRMergeDuplicates: true,

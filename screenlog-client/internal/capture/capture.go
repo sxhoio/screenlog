@@ -27,31 +27,56 @@ type Engine interface {
 }
 
 // DHash64 computes a 64-bit difference hash (9x8 grayscale grid) for fast
-// static-frame deduplication.
+// static-frame deduplication. Each grid cell uses area-averaged multi-tap
+// sampling so thin UI text and sparse changes are not missed by point sampling.
 func DHash64(img image.Image) uint64 {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w <= 0 || h <= 0 {
 		return 0
 	}
-	var gray [8][9]uint32
-	for y := 0; y < 8; y++ {
-		sy := b.Min.Y + (y*h)/8 + h/16
-		if sy >= b.Max.Y {
-			sy = b.Max.Y - 1
+	const cols = 9
+	const rows = 8
+	const tapsX = 8
+	const tapsY = 8
+	var gray [rows][cols]uint32
+	for y := 0; y < rows; y++ {
+		y0 := b.Min.Y + (y*h)/rows
+		y1 := b.Min.Y + ((y+1)*h)/rows
+		if y1 <= y0 {
+			y1 = y0 + 1
 		}
-		for x := 0; x < 9; x++ {
-			sx := b.Min.X + (x*w)/9 + w/18
-			if sx >= b.Max.X {
-				sx = b.Max.X - 1
+		ch := y1 - y0
+		for x := 0; x < cols; x++ {
+			x0 := b.Min.X + (x*w)/cols
+			x1 := b.Min.X + ((x+1)*w)/cols
+			if x1 <= x0 {
+				x1 = x0 + 1
 			}
-			r, g, bl, _ := img.At(sx, sy).RGBA()
-			gray[y][x] = (299*r + 587*g + 114*bl) / 1000
+			cw := x1 - x0
+			var sum uint64
+			var count uint64
+			for ty := 0; ty < tapsY; ty++ {
+				sy := y0 + ((2*ty+1)*ch)/(2*tapsY)
+				if sy >= b.Max.Y {
+					sy = b.Max.Y - 1
+				}
+				for tx := 0; tx < tapsX; tx++ {
+					sx := x0 + ((2*tx+1)*cw)/(2*tapsX)
+					if sx >= b.Max.X {
+						sx = b.Max.X - 1
+					}
+					r, g, bl, _ := img.At(sx, sy).RGBA()
+					sum += uint64((299*r + 587*g + 114*bl) / 1000)
+					count++
+				}
+			}
+			gray[y][x] = uint32(sum / count)
 		}
 	}
 	var hash uint64
 	var bit uint
-	for y := 0; y < 8; y++ {
+	for y := 0; y < rows; y++ {
 		for x := 0; x < 8; x++ {
 			if gray[y][x] > gray[y][x+1] {
 				hash |= 1 << bit

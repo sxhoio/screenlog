@@ -289,15 +289,19 @@ func runApp(args []string) {
 
 	var (
 		mu       sync.Mutex
+		bgWG     sync.WaitGroup
 		rec      *recorder.Recorder
 		recAlive bool
 		trayCtrl tray.Controller
 		uploader *storage.Uploader
 		syncer   *storage.IndexSyncer
 	)
+	// Wait for background workers (recorder, uploader, syncer) to exit before
+	// closing the shared SQLite handle (LIFO defer order: bgWG.Wait runs first).
+	defer bgWG.Wait()
 
 	if shouldStartUploader(cfg) {
-		up, err := startUploader(ctx, cfg, db, masterKey)
+		up, err := startUploaderWG(ctx, cfg, db, masterKey, &bgWG)
 		if err != nil {
 			log.Printf("WARNING: storage uploader disabled (%v)", err)
 		} else {
@@ -306,7 +310,7 @@ func runApp(args []string) {
 		}
 	}
 	if cfg.ServerSyncIndex && strings.TrimSpace(cfg.ServerURL) != "" {
-		sy, err := startIndexSyncer(ctx, cfg, db)
+		sy, err := startIndexSyncerWG(ctx, cfg, db, &bgWG)
 		if err != nil {
 			log.Printf("WARNING: server index sync disabled (%v)", err)
 		} else {
@@ -375,7 +379,9 @@ func runApp(args []string) {
 					}
 				}
 				recAlive = true
+				bgWG.Add(1)
 				go func() {
+					defer bgWG.Done()
 					if err := r.Run(ctx); err != nil && ctx.Err() == nil {
 						log.Printf("recorder exited: %v", err)
 					}
@@ -1055,6 +1061,10 @@ func shouldStartUploader(cfg config.Config) bool {
 }
 
 func startIndexSyncer(ctx context.Context, cfg config.Config, db *sql.DB) (*storage.IndexSyncer, error) {
+	return startIndexSyncerWG(ctx, cfg, db, nil)
+}
+
+func startIndexSyncerWG(ctx context.Context, cfg config.Config, db *sql.DB, wg *sync.WaitGroup) (*storage.IndexSyncer, error) {
 	tokenEnv := strings.TrimSpace(cfg.ServerTokenEnv)
 	if tokenEnv == "" {
 		tokenEnv = "SCREENLOG_SERVER_TOKEN"
@@ -1072,7 +1082,13 @@ func startIndexSyncer(ctx context.Context, cfg config.Config, db *sql.DB) (*stor
 	if err != nil {
 		return nil, err
 	}
+	if wg != nil {
+		wg.Add(1)
+	}
 	go func() {
+		if wg != nil {
+			defer wg.Done()
+		}
 		if err := sy.Run(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("server index sync stopped: %v", err)
 		}
@@ -1135,6 +1151,10 @@ func runSyncNow(args []string) {
 }
 
 func startUploader(ctx context.Context, cfg config.Config, db *sql.DB, masterKey []byte) (*storage.Uploader, error) {
+	return startUploaderWG(ctx, cfg, db, masterKey, nil)
+}
+
+func startUploaderWG(ctx context.Context, cfg config.Config, db *sql.DB, masterKey []byte, wg *sync.WaitGroup) (*storage.Uploader, error) {
 	backend, err := storage.BuildBackendFromConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -1157,7 +1177,13 @@ func startUploader(ctx context.Context, cfg config.Config, db *sql.DB, masterKey
 	if err != nil {
 		return nil, err
 	}
+	if wg != nil {
+		wg.Add(1)
+	}
 	go func() {
+		if wg != nil {
+			defer wg.Done()
+		}
 		if err := up.Run(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("storage uploader stopped: %v", err)
 		}

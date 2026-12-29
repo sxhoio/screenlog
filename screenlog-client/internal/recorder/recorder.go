@@ -104,10 +104,12 @@ type Recorder struct {
 	onSegmentSealed func(ctx context.Context, seg index.SegmentRow)
 	pruneInterval   time.Duration
 
-	filter  *capture.AppFilter
-	dedup   *capture.Deduplicator
-	pauses  *capture.PauseState
-	pauseEv chan pauseUpdate
+	filter    *capture.AppFilter
+	dedup     *capture.Deduplicator
+	pauses    *capture.PauseState
+	pauseEv   chan pauseUpdate
+	prevApp   string
+	prevTitle string
 
 	ocrMu        sync.Mutex
 	pendingOCR   map[string]index.OCRUpdate
@@ -421,6 +423,8 @@ func (r *Recorder) applyPause(ctx context.Context, reason contracts.PauseReason,
 		// Seal active segment on pause so gaps stay cleanly bounded and staging stays empty.
 		r.flushActiveSegment(ctx, true)
 		r.dedup.Reset()
+		r.prevApp = ""
+		r.prevTitle = ""
 		log.Printf("recording paused (reason=%s)", eff)
 	} else {
 		_ = index.RecordPauseEvent(ctx, r.db, ts.UnixMilli(), "resumed", string(reason))
@@ -475,11 +479,19 @@ func (r *Recorder) handleFrame(ctx context.Context, frame capture.CapturedFrame)
 		}
 	}
 
-	// Static / near-duplicate frame skip via dHash64.
+	// Static / near-duplicate frame skip via dHash64. Always retain when the
+	// foreground app or window title changed so switching between minimalist
+	// or text-heavy windows is never silently dropped.
+	ctxChanged := frame.AppName != r.prevApp || frame.WindowTitle != r.prevTitle
+	if ctxChanged {
+		r.dedup.Reset()
+	}
 	hash, keep, _ := r.dedup.Check(frame.Image)
 	if !keep {
 		return
 	}
+	r.prevApp = frame.AppName
+	r.prevTitle = frame.WindowTitle
 
 	b := frame.Image.Bounds()
 	w := codec.EvenDim(b.Dx())

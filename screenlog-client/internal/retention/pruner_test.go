@@ -127,3 +127,61 @@ func TestPruneExpiredAndDiskCap(t *testing.T) {
 		t.Fatalf("expected 1 remaining frames_fts row, got %d", ftsCount)
 	}
 }
+
+func TestPruneCheckpointsWALAndShortOrphanJSON(t *testing.T) {
+	dir := t.TempDir()
+	segDir := filepath.Join(dir, "segments")
+	db, err := index.Open(context.Background(), filepath.Join(dir, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	// Short orphan JSON file name (< len(".manifest.json")) must not panic or mis-slice.
+	shortJSON := filepath.Join(segDir, "a.json")
+	writeFakeSeg(t, shortJSON, 16)
+	oldTime := now.Add(-10 * time.Minute)
+	_ = os.Chtimes(shortJSON, oldTime, oldTime)
+
+	// Insert 4 segments of 512 KiB each (2 MiB total); cap = 1.1 MiB.
+	// Without WAL checkpointing prior to measuring DirSize, uncheckpointed WAL
+	// overhead can falsely trigger eviction of all 4 segments.
+	for i := 0; i < 4; i++ {
+		id := filepath.Join("2026/12/29", "seg-"+string(rune('0'+i))+".mp4")
+		p := filepath.Join(segDir, id)
+		writeFakeSeg(t, p, 512*1024)
+		segID := "seg-wal-" + string(rune('0'+i))
+		_ = index.SaveSegmentWithFrames(context.Background(), db, index.SegmentRow{
+			SegmentID: segID, DeviceID: "d1",
+			StartTSMs: now.Add(time.Duration(i-10) * time.Minute).UnixMilli(),
+			EndTSMs:   now.Add(time.Duration(i-9) * time.Minute).UnixMilli(),
+			Codec:     "hevc_hvc1", FrameCount: 1, LocalPath: p,
+			PlaintextBytes: 512 * 1024, UploadState: "pending",
+		}, []index.FrameRow{{
+			FrameID: "f-wal-" + string(rune('0'+i)), SegmentID: segID, FrameIndex: 0,
+			TSMs: now.Add(time.Duration(i-10) * time.Minute).UnixMilli(),
+			AppName: "App", OCRStatus: "done", OCRText: "wal-test",
+		}})
+	}
+
+	rep, err := Prune(context.Background(), db, Policy{
+		DataDir:      dir,
+		SegmentsDir:  segDir,
+		MaxAge:       30 * 24 * time.Hour,
+		MaxDiskBytes: 1100 * 1024,
+		Now:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("Prune failed: %v", err)
+	}
+	if rep.OrphansDeleted != 1 {
+		t.Fatalf("expected short orphan a.json removed, got %+v", rep)
+	}
+	if rep.CapDeleted == 4 {
+		t.Fatalf("WAL overhead caused over-eviction of all 4 segments: %+v", rep)
+	}
+	if _, err := os.Stat(filepath.Join(segDir, "2026/12/29/seg-3.mp4")); err != nil {
+		t.Fatalf("expected newest segment to survive disk cap prune: %v", err)
+	}
+}
