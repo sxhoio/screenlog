@@ -7,10 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -302,13 +305,47 @@ func TestEndToEndUploadSyncOCRAndMCP(t *testing.T) {
 		t.Fatalf("expected segment delete 200, got %d %+v", resp.StatusCode, delRes)
 	}
 
-	// 5. Web UI shell & static assets are reachable.
-	for _, asset := range []string{"/", "/app.css", "/app.js"} {
-		uiResp, err := http.Get(srv.URL + asset)
-		if err != nil || uiResp.StatusCode != 200 {
-			t.Fatalf("expected %s 200, got %v err=%v", asset, uiResp, err)
+	// 5. Web UI shell serves no-store HTML referencing content-hashed immutable assets,
+	// while legacy /app.css and /app.js paths remain reachable without caching.
+	uiResp, err := http.Get(srv.URL + "/")
+	if err != nil || uiResp.StatusCode != 200 {
+		t.Fatalf("expected / 200, got %v err=%v", uiResp, err)
+	}
+	htmlBytes, _ := io.ReadAll(uiResp.Body)
+	uiResp.Body.Close()
+	if got := uiResp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("expected / Cache-Control no-store, got %q", got)
+	}
+	htmlBody := string(htmlBytes)
+	if strings.Contains(htmlBody, `href="/app.css"`) || strings.Contains(htmlBody, `src="/app.js"`) {
+		t.Fatalf("expected / HTML to rewrite static asset URLs with content hash")
+	}
+	for _, pat := range []*regexp.Regexp{
+		regexp.MustCompile(`href="(/assets/app\.[0-9a-f]{12}\.css)"`),
+		regexp.MustCompile(`src="(/assets/app\.[0-9a-f]{12}\.js)"`),
+	} {
+		m := pat.FindStringSubmatch(htmlBody)
+		if len(m) != 2 {
+			t.Fatalf("expected hashed asset match for %s", pat)
 		}
-		uiResp.Body.Close()
+		assetResp, err := http.Get(srv.URL + m[1])
+		if err != nil || assetResp.StatusCode != 200 {
+			t.Fatalf("expected %s 200, got %v err=%v", m[1], assetResp, err)
+		}
+		assetResp.Body.Close()
+		if got := assetResp.Header.Get("Cache-Control"); !strings.Contains(got, "immutable") {
+			t.Fatalf("expected %s immutable cache header, got %q", m[1], got)
+		}
+	}
+	for _, asset := range []string{"/app.css", "/app.js"} {
+		legacyResp, err := http.Get(srv.URL + asset)
+		if err != nil || legacyResp.StatusCode != 200 {
+			t.Fatalf("expected %s 200, got %v err=%v", asset, legacyResp, err)
+		}
+		legacyResp.Body.Close()
+		if got := legacyResp.Header.Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("expected %s Cache-Control no-store, got %q", asset, got)
+		}
 	}
 }
 
