@@ -1,0 +1,38 @@
+# Local-only files and agent metadata
+REQUIREMENTS.md
+.alma/
+.run/
+
+# Build and packaging outputs
+bin/
+dist/
+*.app/
+*.dmg
+*.exe
+*.dll
+*.dylib
+*.so
+*.test
+*.out
+*.zip
+
+# Runtime data, recordings, and secrets (never commit)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.mp4
+*.enc
+*.key
+*.p12
+*.pfx
+*.pem
+config.local.json
+.env
+.env.*
+!.env.example
+*.log
+
+# OS noise
+.DS_Store
+Thumbs.db
