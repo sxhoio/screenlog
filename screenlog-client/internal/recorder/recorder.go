@@ -62,13 +62,14 @@ type FrameHook func(ctx context.Context, frame capture.CapturedFrame, frameID, s
 
 // Options wires platform capture and encoder factories into Recorder.
 type Options struct {
-	Config         config.Config
-	Engine         capture.Engine
-	EncoderFactory func() (codec.SegmentEncoder, error)
-	MasterKey      []byte     // optional 32-byte key when Config.EncryptLocal is true
-	OCRQueue       *ocr.Queue // optional async OCR worker queue
-	OnFrame        FrameHook
-	PruneInterval  time.Duration
+	Config          config.Config
+	Engine          capture.Engine
+	EncoderFactory  func() (codec.SegmentEncoder, error)
+	MasterKey       []byte     // optional 32-byte key when Config.EncryptLocal is true
+	OCRQueue        *ocr.Queue // optional async OCR worker queue
+	OnFrame         FrameHook
+	OnSegmentSealed func(ctx context.Context, seg index.SegmentRow)
+	PruneInterval   time.Duration
 }
 
 type activeSegment struct {
@@ -97,10 +98,11 @@ type Recorder struct {
 	cfg            config.Config
 	engine         capture.Engine
 	encoderFactory func() (codec.SegmentEncoder, error)
-	masterKey      []byte
-	ocrQueue       *ocr.Queue
-	onFrame        FrameHook
-	pruneInterval  time.Duration
+	masterKey       []byte
+	ocrQueue        *ocr.Queue
+	onFrame         FrameHook
+	onSegmentSealed func(ctx context.Context, seg index.SegmentRow)
+	pruneInterval   time.Duration
 
 	filter  *capture.AppFilter
 	dedup   *capture.Deduplicator
@@ -162,10 +164,11 @@ func New(opts Options) (*Recorder, error) {
 		cfg:            opts.Config,
 		engine:         opts.Engine,
 		encoderFactory: factory,
-		masterKey:      opts.MasterKey,
-		ocrQueue:       opts.OCRQueue,
-		onFrame:        opts.OnFrame,
-		pruneInterval:  pruneInterval,
+		masterKey:       opts.MasterKey,
+		ocrQueue:        opts.OCRQueue,
+		onFrame:         opts.OnFrame,
+		onSegmentSealed: opts.OnSegmentSealed,
+		pruneInterval:   pruneInterval,
 		filter:         capture.NewAppFilter(opts.Config.ExcludedApps, opts.Config.ExcludedBundleIDs),
 		dedup:          capture.NewDeduplicator(opts.Config.MinHammingDist),
 		pauses:         capture.NewPauseState(),
@@ -729,6 +732,10 @@ func (r *Recorder) flushActiveSegment(ctx context.Context, resetDedup bool) {
 	r.mu.Lock()
 	r.status.SegmentsSealed++
 	r.mu.Unlock()
+
+	if r.onSegmentSealed != nil {
+		r.onSegmentSealed(ctx, row)
+	}
 
 	r.runPrune(ctx)
 	r.writeStatusFile()

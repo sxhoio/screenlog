@@ -6,7 +6,7 @@ See `../docs/ARCHITECTURE.md` for full design, benchmark data, API contracts, an
 
 ## Layout
 
-- `cmd/screenlog-client/` — CLI entrypoint (`run`, `serve`, `version`, `config`, `check-permission`, `record`, `status`, `ocr`, `search`, `timeline`, `prune`, `recover`, `mcp-stdio`, `mcp-http`, `serve-stub`)
+- `cmd/screenlog-client/` — CLI entrypoint (`run`, `serve`, `version`, `config`, `check-permission`, `record`, `status`, `storage-status`, `upload-now`, `gdrive-auth`, `verify-segment`, `ocr`, `search`, `timeline`, `prune`, `recover`, `mcp-stdio`, `mcp-http`, `serve-stub`)
 - `internal/config/` — runtime configuration loading/validation & defaults (30-day retention, 20 GiB cap, 2 GiB free-space floor, excluded apps/bundle IDs, OCR queue settings, configurable Google Drive client ID)
 - `internal/contracts/` — client-server wire contracts (`v1`)
 - `internal/capture/` — capture interface, `dHash64` deduplicator, excluded-app filter, multi-reason pause state machine, and macOS Swift helper supervisor
@@ -16,7 +16,7 @@ See `../docs/ARCHITECTURE.md` for full design, benchmark data, API contracts, an
 - `internal/index/` — SQLite WAL + FTS5 schema v2 with mixed CJK bigram/trigram tokenization, content-addressed `ocr_texts` deduplication, consecutive duplicate-frame merging, retention-safe canonical promotion, and `SearchFrames` / `GetMoment` / `GetDailyTimeline` queries
 - `internal/retention/` — retention-age and disk-cap oldest-first pruner (with orphan cleanup and incremental vacuum)
 - `internal/recorder/` — background recorder pipeline with integrated async OCR queue, single-instance lock, crash recovery journal, and status snapshot
-- `internal/storage/` — storage backend interface (`local`, `s3`, `gdrive`, `relay`)
+- `internal/storage/` — storage backends (`local`, S3-compatible with pure-Go SigV4 + multipart upload, Google Drive v3 with configurable `client_id` + OAuth PKCE + resumable upload), fail-closed pre-upload `SLG1` encryption, durable offline upload queue (`upload_queue`) with jittered exponential backoff, `401/403` auth-pause, crash recovery, and pre/post-upload SHA-256 integrity verification
 - `internal/mcp/` — compact, AI-friendly MCP server (`stdio` + loopback-only `127.0.0.1` Streamable HTTP) using official Go SDK with strict `Host`/`Origin` DNS-rebinding guards
 - `internal/autostart/` — OS launch-at-login manager (macOS `~/Library/LaunchAgents/com.screenlog.client.plist`; Windows Run registry stub unverified)
 - `internal/tray/` — menu bar / system tray controller (macOS `NSStatusItem` via `screenlog-darwin-helper --tray`; Windows `Shell_NotifyIconW` stub unverified)
@@ -135,3 +135,18 @@ curl -s -X POST http://127.0.0.1:47890/mcp \
 ```
 
 *(If your recordings are stored in a custom folder, append `"--data-dir", "/your/path"` to the stdio `args` or pass `--data-dir /your/path` when launching `mcp-http`.)*
+
+## Storage Backends, Client Encryption & Offline Upload Queue
+
+- **Local (`local`)**: default standalone mode stores segments in `~/.screenlog/segments`. Setting `local_backup_dir` enables encrypted backup sync + manifest writes + SHA-256 verification into a second local directory/NAS mount.
+- **S3-compatible (`s3`)**: supports Amazon S3, Cloudflare R2, MinIO, and any S3-compatible endpoint via pure-Go AWS SigV4 (`AWS4-HMAC-SHA256`), path-style or virtual-hosted addressing, Multipart Upload with `ListParts` resume, `HeadObject` size/metadata verification, and companion `.manifest.json` (no OCR plaintext). Credentials are read solely from environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optional `AWS_SESSION_TOKEN`, customizable via `s3.access_key_env` / `s3.secret_key_env` / `s3.session_token_env`).
+- **Google Drive v3 (`gdrive`)**: uses OAuth 2.0 Desktop App + PKCE (`S256`) loopback callback and `uploadType=resumable` (`308 Resume Incomplete` + `Content-Range` offset resume). Set your own `gdrive.client_id` in `config.json` (no credentials are bundled). Run `screenlog-client gdrive-auth` to authorize and persist the token (`0600`). *Note: live Google Drive OAuth and real cloud upload remain unverified without a real user account.*
+- **Client-side encryption (`SLG1`)**: any plaintext segment is encrypted with per-segment HKDF-SHA256 DEK + chunked AES-256-GCM before upload (`SCREENLOG_MASTER_KEY`, 64 hex chars). Remote uploads fail closed if no master key is set — plaintext MP4 never leaves the machine.
+- **Offline queue & integrity**: durable SQLite `upload_queue` (`pending` → `uploading` → `uploaded` / `failed` / `auth_paused`), crash recovery preserving `session_uri`, exponential backoff `2s → 5m` with ±20% jitter, automatic pause on `401/403`, wakeup on network recovery, and pre/post-upload byte size + SHA-256 checks.
+
+```sh
+screenlog-client storage-status --check
+screenlog-client upload-now [--retry-failed] [--retry-auth]
+screenlog-client gdrive-auth
+screenlog-client verify-segment --id <segment_id> [--remote]
+```

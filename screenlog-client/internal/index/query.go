@@ -509,12 +509,13 @@ func (q *QueryService) GetStatus(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	var queueDepth int
-	_ = q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM upload_queue WHERE status IN ('pending', 'uploading', 'failed')`).Scan(&queueDepth)
+	_ = q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM upload_queue WHERE status IN ('pending', 'uploading', 'failed', 'auth_paused')`).Scan(&queueDepth)
 	return map[string]any{
 		"data_dir":           q.cfg.DataDir,
 		"retention_days":     q.cfg.RetentionDays,
 		"disk_cap_bytes":     q.cfg.MaxDiskBytes,
 		"ocr_mode":           string(q.cfg.OCRMode),
+		"storage_mode":       string(q.cfg.StorageMode),
 		"upload_queue_depth": queueDepth,
 		"index":              st,
 	}, nil

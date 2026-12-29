@@ -62,6 +62,8 @@ type Config struct {
 	ExcludedApps      []string    `json:"excluded_apps"`
 	ExcludedBundleIDs []string    `json:"excluded_bundle_ids,omitempty"`
 	StorageMode       StorageMode `json:"storage_mode"`
+	LocalBackupDir    string      `json:"local_backup_dir,omitempty"`
+	KeyID             string      `json:"key_id,omitempty"`
 	ServerURL         string      `json:"server_url,omitempty"`
 	ServerTokenEnv    string      `json:"server_token_env,omitempty"`
 	MCPHTTPAddr       string      `json:"mcp_http_addr"` // Must stay 127.0.0.1 loopback.
@@ -73,19 +75,27 @@ type Config struct {
 }
 
 // S3Config supports Amazon S3, Cloudflare R2, MinIO, and S3-compatible stores.
+// Credentials are always resolved from environment variables, never stored here.
 type S3Config struct {
-	Endpoint  string `json:"endpoint,omitempty"`
-	Region    string `json:"region,omitempty"`
-	Bucket    string `json:"bucket,omitempty"`
-	Prefix    string `json:"prefix,omitempty"`
-	PathStyle bool   `json:"path_style,omitempty"`
+	Endpoint                string `json:"endpoint,omitempty"`
+	Region                  string `json:"region,omitempty"`
+	Bucket                  string `json:"bucket,omitempty"`
+	Prefix                  string `json:"prefix,omitempty"`
+	PathStyle               bool   `json:"path_style,omitempty"`
+	AccessKeyEnv            string `json:"access_key_env,omitempty"`
+	SecretKeyEnv            string `json:"secret_key_env,omitempty"`
+	SessionTokenEnv         string `json:"session_token_env,omitempty"`
+	MultipartThresholdBytes int64  `json:"multipart_threshold_bytes,omitempty"`
+	PartSizeBytes           int64  `json:"part_size_bytes,omitempty"`
 }
 
 // GDriveCfg stores non-secret Google Drive settings. Users supply their own
 // OAuth Desktop App client ID (no credentials are bundled in this repository).
 type GDriveCfg struct {
-	ClientID string `json:"client_id,omitempty"`
-	FolderID string `json:"folder_id,omitempty"`
+	ClientID        string `json:"client_id,omitempty"`
+	FolderID        string `json:"folder_id,omitempty"`
+	ClientSecretEnv string `json:"client_secret_env,omitempty"`
+	TokenFile       string `json:"token_file,omitempty"`
 }
 
 // DefaultConfig returns safe defaults aligned with REQUIREMENTS.md.
@@ -205,6 +215,11 @@ func (c Config) Validate() error {
 	case "auto", "hevc_vt", "svtav1", "x265":
 	default:
 		return fmt.Errorf("unsupported codec %q", c.Codec)
+	}
+	switch c.StorageMode {
+	case "", StorageLocal, StorageS3, StorageGDrive, StorageRelay:
+	default:
+		return fmt.Errorf("unsupported storage_mode %q", c.StorageMode)
 	}
 	for _, addr := range []string{c.MCPHTTPAddr, c.WebUIAddr} {
 		if addr != "" && !strings.HasPrefix(addr, "127.0.0.1:") && !strings.HasPrefix(addr, "localhost:") && !strings.HasPrefix(addr, "[::1]:") {

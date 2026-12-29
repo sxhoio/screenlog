@@ -23,6 +23,7 @@ import (
 	"screenlog-client/internal/index"
 	"screenlog-client/internal/recorder"
 	"screenlog-client/internal/retention"
+	"screenlog-client/internal/storage"
 )
 
 //go:embed static/*
@@ -184,8 +185,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	freeDisk, _ := recorder.FreeDiskBytes(cfg.DataDir)
 
 	var stats index.Stats
+	var queueStats storage.QueueStats
 	if s.db != nil {
 		stats, _ = index.GetStats(ctx, s.db)
+		queueStats, _ = storage.GetQueueStats(ctx, s.db, "")
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -204,6 +207,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"storage_mode":        cfg.StorageMode,
 		"data_dir":            cfg.DataDir,
 		"index":               stats,
+		"upload_queue":        queueStats,
 	})
 }
 
@@ -451,21 +455,30 @@ type settingsPatch struct {
 	ExcludedApps       []string `json:"excluded_apps"`
 	ExcludedBundleIDs  []string `json:"excluded_bundle_ids"`
 	StorageMode        *string  `json:"storage_mode"`
+	LocalBackupDir     *string  `json:"local_backup_dir"`
+	KeyID              *string  `json:"key_id"`
 	ServerURL          *string  `json:"server_url"`
 	ServerTokenEnv     *string  `json:"server_token_env"`
 	MCPHTTPAddr        *string  `json:"mcp_http_addr"`
 	WebUIAddr          *string  `json:"webui_addr"`
 	EncryptionMode     *string  `json:"encryption_mode"`
 	S3                 *struct {
-		Endpoint  string `json:"endpoint"`
-		Region    string `json:"region"`
-		Bucket    string `json:"bucket"`
-		Prefix    string `json:"prefix"`
-		PathStyle bool   `json:"path_style"`
+		Endpoint                string `json:"endpoint"`
+		Region                  string `json:"region"`
+		Bucket                  string `json:"bucket"`
+		Prefix                  string `json:"prefix"`
+		PathStyle               bool   `json:"path_style"`
+		AccessKeyEnv            string `json:"access_key_env"`
+		SecretKeyEnv            string `json:"secret_key_env"`
+		SessionTokenEnv         string `json:"session_token_env"`
+		MultipartThresholdBytes int64  `json:"multipart_threshold_bytes"`
+		PartSizeBytes           int64  `json:"part_size_bytes"`
 	} `json:"s3"`
 	GDrive *struct {
-		ClientID string `json:"client_id"`
-		FolderID string `json:"folder_id"`
+		ClientID        string `json:"client_id"`
+		FolderID        string `json:"folder_id"`
+		ClientSecretEnv string `json:"client_secret_env"`
+		TokenFile       string `json:"token_file"`
 	} `json:"gdrive"`
 	Autostart *bool `json:"autostart"`
 }
@@ -527,6 +540,12 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if patch.StorageMode != nil {
 		next.StorageMode = config.StorageMode(strings.TrimSpace(*patch.StorageMode))
 	}
+	if patch.LocalBackupDir != nil {
+		next.LocalBackupDir = strings.TrimSpace(*patch.LocalBackupDir)
+	}
+	if patch.KeyID != nil {
+		next.KeyID = strings.TrimSpace(*patch.KeyID)
+	}
 	if patch.ServerURL != nil {
 		next.ServerURL = strings.TrimSpace(*patch.ServerURL)
 	}
@@ -544,17 +563,24 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if patch.S3 != nil {
 		next.S3 = config.S3Config{
-			Endpoint:  strings.TrimSpace(patch.S3.Endpoint),
-			Region:    strings.TrimSpace(patch.S3.Region),
-			Bucket:    strings.TrimSpace(patch.S3.Bucket),
-			Prefix:    strings.TrimSpace(patch.S3.Prefix),
-			PathStyle: patch.S3.PathStyle,
+			Endpoint:                strings.TrimSpace(patch.S3.Endpoint),
+			Region:                  strings.TrimSpace(patch.S3.Region),
+			Bucket:                  strings.TrimSpace(patch.S3.Bucket),
+			Prefix:                  strings.TrimSpace(patch.S3.Prefix),
+			PathStyle:               patch.S3.PathStyle,
+			AccessKeyEnv:            strings.TrimSpace(patch.S3.AccessKeyEnv),
+			SecretKeyEnv:            strings.TrimSpace(patch.S3.SecretKeyEnv),
+			SessionTokenEnv:         strings.TrimSpace(patch.S3.SessionTokenEnv),
+			MultipartThresholdBytes: patch.S3.MultipartThresholdBytes,
+			PartSizeBytes:           patch.S3.PartSizeBytes,
 		}
 	}
 	if patch.GDrive != nil {
 		next.GDrive = config.GDriveCfg{
-			ClientID: strings.TrimSpace(patch.GDrive.ClientID),
-			FolderID: strings.TrimSpace(patch.GDrive.FolderID),
+			ClientID:        strings.TrimSpace(patch.GDrive.ClientID),
+			FolderID:        strings.TrimSpace(patch.GDrive.FolderID),
+			ClientSecretEnv: strings.TrimSpace(patch.GDrive.ClientSecretEnv),
+			TokenFile:       strings.TrimSpace(patch.GDrive.TokenFile),
 		}
 	}
 

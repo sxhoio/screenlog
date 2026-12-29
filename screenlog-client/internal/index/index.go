@@ -92,12 +92,18 @@ CREATE INDEX IF NOT EXISTS idx_pause_ts ON pause_events(ts_ms);
 
 CREATE TABLE IF NOT EXISTS upload_queue (
     segment_id      TEXT PRIMARY KEY REFERENCES segments(segment_id) ON DELETE CASCADE,
-    backend         TEXT NOT NULL, -- s3|gdrive|relay
-    status          TEXT NOT NULL DEFAULT 'pending',
+    backend         TEXT NOT NULL, -- local|s3|gdrive|relay
+    status          TEXT NOT NULL DEFAULT 'pending', -- pending|uploading|uploaded|failed|auth_paused
     attempts        INTEGER NOT NULL DEFAULT 0,
     next_retry_ms   INTEGER NOT NULL DEFAULT 0,
     session_uri     TEXT NOT NULL DEFAULT '',
     last_error      TEXT NOT NULL DEFAULT '',
+    last_http_code  INTEGER NOT NULL DEFAULT 0,
+    cipher_path     TEXT NOT NULL DEFAULT '',
+    cipher_bytes    INTEGER NOT NULL DEFAULT 0,
+    sha256_plain    TEXT NOT NULL DEFAULT '',
+    sha256_cipher   TEXT NOT NULL DEFAULT '',
+    remote_key      TEXT NOT NULL DEFAULT '',
     updated_at_ms   INTEGER NOT NULL
 );
 
@@ -106,7 +112,7 @@ CREATE TABLE IF NOT EXISTS schema_meta (
     value TEXT NOT NULL
 );
 
-INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '2');
+INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '3');
 `
 
 // Open opens (or creates) the SQLite index database, applies SchemaSQL, and
@@ -176,17 +182,40 @@ func migrateSchema(ctx context.Context, db *sql.DB) error {
 			}
 		}
 	}
+	uqExisting, err := tableColumns(ctx, db, "upload_queue")
+	if err != nil {
+		return err
+	}
+	uqAdditions := []struct {
+		name string
+		ddl  string
+	}{
+		{"last_http_code", `ALTER TABLE upload_queue ADD COLUMN last_http_code INTEGER NOT NULL DEFAULT 0`},
+		{"cipher_path", `ALTER TABLE upload_queue ADD COLUMN cipher_path TEXT NOT NULL DEFAULT ''`},
+		{"cipher_bytes", `ALTER TABLE upload_queue ADD COLUMN cipher_bytes INTEGER NOT NULL DEFAULT 0`},
+		{"sha256_plain", `ALTER TABLE upload_queue ADD COLUMN sha256_plain TEXT NOT NULL DEFAULT ''`},
+		{"sha256_cipher", `ALTER TABLE upload_queue ADD COLUMN sha256_cipher TEXT NOT NULL DEFAULT ''`},
+		{"remote_key", `ALTER TABLE upload_queue ADD COLUMN remote_key TEXT NOT NULL DEFAULT ''`},
+	}
+	for _, col := range uqAdditions {
+		if !uqExisting[col.name] {
+			if _, err := db.ExecContext(ctx, col.ddl); err != nil {
+				return fmt.Errorf("add column upload_queue.%s: %w", col.name, err)
+			}
+		}
+	}
 	postIndexes := []string{
 		`CREATE INDEX IF NOT EXISTS idx_frames_text_hash ON frames(text_hash)`,
 		`CREATE INDEX IF NOT EXISTS idx_frames_dup_of ON frames(dup_of_frame_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_frames_ocr_status ON frames(ocr_status)`,
+		`CREATE INDEX IF NOT EXISTS idx_upload_queue_status_retry ON upload_queue(status, next_retry_ms)`,
 	}
 	for _, ddl := range postIndexes {
 		if _, err := db.ExecContext(ctx, ddl); err != nil {
 			return fmt.Errorf("create index: %w", err)
 		}
 	}
-	_, err = db.ExecContext(ctx, `INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', '2')`)
+	_, err = db.ExecContext(ctx, `INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', '3')`)
 	return err
 }
 

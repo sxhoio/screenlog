@@ -26,11 +26,14 @@ import (
 	"screenlog-client/internal/autostart"
 	"screenlog-client/internal/capture"
 	"screenlog-client/internal/config"
+	"screenlog-client/internal/contracts"
+	"screenlog-client/internal/crypto"
 	"screenlog-client/internal/index"
 	clmcp "screenlog-client/internal/mcp"
 	"screenlog-client/internal/ocr"
 	"screenlog-client/internal/recorder"
 	"screenlog-client/internal/retention"
+	"screenlog-client/internal/storage"
 	"screenlog-client/internal/tray"
 	"screenlog-client/internal/webui"
 )
@@ -71,6 +74,14 @@ func main() {
 		runSearch(os.Args[2:])
 	case "timeline":
 		runTimeline(os.Args[2:])
+	case "storage-status":
+		runStorageStatus(os.Args[2:])
+	case "upload-now":
+		runUploadNow(os.Args[2:])
+	case "gdrive-auth":
+		runGDriveAuth(os.Args[2:])
+	case "verify-segment":
+		runVerifySegment(os.Args[2:])
 	case "mcp-stdio":
 		fs := flag.NewFlagSet("mcp-stdio", flag.ExitOnError)
 		cfgPath := fs.String("config", "", "path to config.json")
@@ -279,7 +290,18 @@ func runApp(args []string) {
 		rec      *recorder.Recorder
 		recAlive bool
 		trayCtrl tray.Controller
+		uploader *storage.Uploader
 	)
+
+	if shouldStartUploader(cfg) {
+		up, err := startUploader(ctx, cfg, db, masterKey)
+		if err != nil {
+			log.Printf("WARNING: storage uploader disabled (%v)", err)
+		} else {
+			uploader = up
+			log.Printf("storage uploader started: mode=%s", cfg.StorageMode)
+		}
+	}
 
 	autoMgr := autostart.New()
 	exePath, _ := os.Executable()
@@ -294,10 +316,25 @@ func runApp(args []string) {
 		if err != nil {
 			log.Printf("WARNING: capture engine unavailable (%v); running UI-only mode", err)
 		} else {
+			var onSealed func(context.Context, index.SegmentRow)
+			if uploader != nil {
+				backendName := string(cfg.StorageMode)
+				if backendName == "" {
+					backendName = string(config.StorageLocal)
+				}
+				onSealed = func(sctx context.Context, seg index.SegmentRow) {
+					if err := storage.EnqueueSegment(sctx, db, backendName, seg.SegmentID); err != nil {
+						log.Printf("enqueue segment %s failed: %v", seg.SegmentID, err)
+						return
+					}
+					uploader.Wake()
+				}
+			}
 			r, err := recorder.New(recorder.Options{
-				Config:    cfg,
-				Engine:    eng,
-				MasterKey: masterKey,
+				Config:          cfg,
+				Engine:          eng,
+				MasterKey:       masterKey,
+				OnSegmentSealed: onSealed,
 			})
 			if err != nil {
 				log.Printf("WARNING: recorder init failed (%v); running UI-only mode", err)
@@ -540,19 +577,53 @@ func runRecord(args []string) {
 	}
 
 	var masterKey []byte
-	if cfg.EncryptLocal {
-		keyHex := os.Getenv("SCREENLOG_MASTER_KEY")
-		if keyHex == "" {
-			log.Fatalf("encrypt_local is enabled but SCREENLOG_MASTER_KEY is unset")
-		}
+	keyHex := strings.TrimSpace(os.Getenv("SCREENLOG_MASTER_KEY"))
+	if keyHex != "" {
 		masterKey, err = recorder.ParseMasterKeyHex(keyHex)
 		if err != nil {
 			log.Fatalf("invalid SCREENLOG_MASTER_KEY: %v", err)
 		}
+	} else if cfg.EncryptLocal {
+		log.Fatalf("encrypt_local is enabled but SCREENLOG_MASTER_KEY is unset")
 	}
 
 	if st, err := capture.CheckScreenPermission(context.Background(), cfg.HelperPath); err == nil && !st.ScreenRecordingGranted {
 		log.Printf("WARNING: macOS Screen Recording permission is NOT granted. Grant it in System Settings -> Privacy & Security -> Screen Recording. Recorder will wait for permission while tracking pause/lock/sleep events.")
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if *duration > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, *duration)
+		defer cancel()
+	}
+
+	var onSealed func(context.Context, index.SegmentRow)
+	if shouldStartUploader(cfg) {
+		upDB, dbErr := index.Open(ctx, cfg.DBPath())
+		if dbErr != nil {
+			log.Printf("WARNING: cannot open DB for storage uploader: %v", dbErr)
+		} else {
+			defer upDB.Close()
+			up, upErr := startUploader(ctx, cfg, upDB, masterKey)
+			if upErr != nil {
+				log.Printf("WARNING: storage uploader disabled (%v)", upErr)
+			} else {
+				backendName := string(cfg.StorageMode)
+				if backendName == "" {
+					backendName = string(config.StorageLocal)
+				}
+				onSealed = func(sctx context.Context, seg index.SegmentRow) {
+					if err := storage.EnqueueSegment(sctx, upDB, backendName, seg.SegmentID); err != nil {
+						log.Printf("enqueue segment %s failed: %v", seg.SegmentID, err)
+						return
+					}
+					up.Wake()
+				}
+				log.Printf("storage uploader enabled: mode=%s", backendName)
+			}
+		}
 	}
 
 	var recRef *recorder.Recorder
@@ -561,9 +632,10 @@ func runRecord(args []string) {
 		log.Fatalf("init capture engine: %v", err)
 	}
 	rec, err := recorder.New(recorder.Options{
-		Config:    cfg,
-		Engine:    eng,
-		MasterKey: masterKey,
+		Config:          cfg,
+		Engine:          eng,
+		MasterKey:       masterKey,
+		OnSegmentSealed: onSealed,
 	})
 	if err != nil {
 		log.Fatalf("init recorder: %v", err)
@@ -588,14 +660,6 @@ func runRecord(args []string) {
 			log.Printf("async OCR queue enabled: mode=%s engine=%s workers=%d queue=%d auto_detect=%v",
 				cfg.OCRMode, ocrEng.Name(), max(1, cfg.OCRWorkers), max(1, cfg.OCRQueueSize), cfg.OCRAutoDetectLang)
 		}
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if *duration > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, *duration)
-		defer cancel()
 	}
 
 	log.Printf("starting recorder: data_dir=%s fps=%.2f segment=%ds codec=%s max_disk=%dMiB retention=%dd",
@@ -941,6 +1005,317 @@ func printJSON(v any) {
 	_ = enc.Encode(v)
 }
 
+func shouldStartUploader(cfg config.Config) bool {
+	switch cfg.StorageMode {
+	case config.StorageS3, config.StorageGDrive:
+		return true
+	case "", config.StorageLocal:
+		return strings.TrimSpace(cfg.LocalBackupDir) != ""
+	default:
+		return false
+	}
+}
+
+func startUploader(ctx context.Context, cfg config.Config, db *sql.DB, masterKey []byte) (*storage.Uploader, error) {
+	backend, err := storage.BuildBackendFromConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if len(masterKey) != crypto.KeySize && !cfg.EncryptLocal {
+		log.Printf("WARNING: SCREENLOG_MASTER_KEY is unset; plaintext segments will NOT be uploaded (encryption is fail-closed)")
+	}
+	up, err := storage.NewUploader(storage.UploaderOptions{
+		DB:             db,
+		Backend:        backend,
+		MasterKey:      masterKey,
+		KeyID:          cfg.KeyID,
+		EncryptionMode: cfg.EncryptionMode,
+		StagingDir:     filepath.Join(cfg.StagingDir(), "upload"),
+		MaxDelay:       cfg.UploadRetryMax,
+		OnAuthPaused: func(authErr error) {
+			log.Printf("WARNING: storage uploads paused until credentials/auth are fixed: %v", authErr)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		if err := up.Run(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("storage uploader stopped: %v", err)
+		}
+	}()
+	return up, nil
+}
+
+func runStorageStatus(args []string) {
+	fs := flag.NewFlagSet("storage-status", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "path to config.json")
+	dataDir := fs.String("data-dir", "", "override data directory")
+	check := fs.Bool("check", false, "run backend HealthCheck")
+	_ = fs.Parse(args)
+
+	cfg, err := loadConfigWithFlags(*cfgPath, *dataDir)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+	keyReady := false
+	if mk, err := optionalMasterKey(cfg); err == nil && len(mk) == crypto.KeySize {
+		keyReady = true
+	}
+
+	out := map[string]any{
+		"storage_mode":     cfg.StorageMode,
+		"local_backup_dir": cfg.LocalBackupDir,
+		"encryption_mode":  cfg.EncryptionMode,
+		"encrypt_local":    cfg.EncryptLocal,
+		"master_key_ready": keyReady,
+		"s3_bucket":        cfg.S3.Bucket,
+		"s3_endpoint":      cfg.S3.Endpoint,
+		"gdrive_client_id": cfg.GDrive.ClientID != "",
+	}
+	if _, err := os.Stat(cfg.DBPath()); err == nil {
+		if db, err := index.OpenReadOnly(context.Background(), cfg.DBPath()); err == nil {
+			defer db.Close()
+			if qs, err := storage.GetQueueStats(context.Background(), db, ""); err == nil {
+				out["queue"] = qs
+			}
+			if items, err := storage.ListQueueItems(context.Background(), db, 10); err == nil {
+				out["recent_items"] = items
+			}
+		}
+	}
+	if *check {
+		backend, err := storage.BuildBackendFromConfig(cfg)
+		if err != nil {
+			out["health_error"] = err.Error()
+		} else {
+			hctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := backend.HealthCheck(hctx); err != nil {
+				out["health_ok"] = false
+				out["health_error"] = err.Error()
+			} else {
+				out["health_ok"] = true
+			}
+		}
+	}
+	printJSON(out)
+}
+
+func runUploadNow(args []string) {
+	fs := flag.NewFlagSet("upload-now", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "path to config.json")
+	dataDir := fs.String("data-dir", "", "override data directory")
+	retryFailed := fs.Bool("retry-failed", false, "reset failed items back to pending before uploading")
+	retryAuth := fs.Bool("retry-auth", false, "reset auth_paused items back to pending before uploading")
+	_ = fs.Parse(args)
+
+	cfg, err := loadConfigWithFlags(*cfgPath, *dataDir)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+	if err := cfg.EnsureDirs(); err != nil {
+		log.Fatalf("ensure dirs: %v", err)
+	}
+	masterKey, err := optionalMasterKey(cfg)
+	if err != nil {
+		log.Fatalf("master key error: %v", err)
+	}
+	backend, err := storage.BuildBackendFromConfig(cfg)
+	if err != nil {
+		log.Fatalf("init storage backend: %v", err)
+	}
+	db, err := index.Open(context.Background(), cfg.DBPath())
+	if err != nil {
+		log.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	up, err := storage.NewUploader(storage.UploaderOptions{
+		DB:             db,
+		Backend:        backend,
+		MasterKey:      masterKey,
+		KeyID:          cfg.KeyID,
+		EncryptionMode: cfg.EncryptionMode,
+		StagingDir:     filepath.Join(cfg.StagingDir(), "upload"),
+		MaxDelay:       cfg.UploadRetryMax,
+	})
+	if err != nil {
+		log.Fatalf("init uploader: %v", err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	enqueued, err := up.EnqueueLocalSegments(ctx)
+	if err != nil {
+		log.Fatalf("enqueue local segments: %v", err)
+	}
+	if *retryFailed || *retryAuth {
+		_, _ = up.ResetForRetry(ctx, *retryAuth)
+	}
+	_ = up.NotifyNetworkRecovered(ctx)
+	uploaded := up.ProcessReady(ctx)
+	stats, _ := storage.GetQueueStats(ctx, db, backend.Name())
+	printJSON(map[string]any{
+		"backend":  backend.Name(),
+		"enqueued": enqueued,
+		"uploaded": uploaded,
+		"queue":    stats,
+	})
+}
+
+func runGDriveAuth(args []string) {
+	fs := flag.NewFlagSet("gdrive-auth", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "path to config.json")
+	dataDir := fs.String("data-dir", "", "override data directory")
+	timeout := fs.Duration("timeout", 3*time.Minute, "wait timeout for OAuth browser callback")
+	_ = fs.Parse(args)
+
+	cfg, err := loadConfigWithFlags(*cfgPath, *dataDir)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+	if strings.TrimSpace(cfg.GDrive.ClientID) == "" {
+		log.Fatalf("gdrive.client_id is empty in %s. Create an OAuth 2.0 Desktop App client ID in Google Cloud Console and set gdrive.client_id first.", resolveConfigPath(*cfgPath, *dataDir))
+	}
+	tokenFile := strings.TrimSpace(cfg.GDrive.TokenFile)
+	if tokenFile == "" {
+		tokenFile = filepath.Join(cfg.DataDir, "gdrive-token.json")
+	}
+	secret := ""
+	if env := strings.TrimSpace(cfg.GDrive.ClientSecretEnv); env != "" {
+		secret = os.Getenv(env)
+	}
+	gd, err := storage.NewGDriveBackend(storage.GDriveConfig{
+		ClientID:     cfg.GDrive.ClientID,
+		ClientSecret: secret,
+		FolderID:     cfg.GDrive.FolderID,
+		TokenFile:    tokenFile,
+	})
+	if err != nil {
+		log.Fatalf("init gdrive backend: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	_, err = gd.AuthorizeInteractive(ctx, func(authURL string) {
+		fmt.Println("Open this URL in your browser to authorize ScreenLog Google Drive access:")
+		fmt.Println(authURL)
+		openBrowserURL(authURL)
+	})
+	if err != nil {
+		log.Fatalf("gdrive authorization failed: %v", err)
+	}
+	fmt.Printf("Authorization succeeded. Token saved (0600) to %s\n", tokenFile)
+}
+
+func runVerifySegment(args []string) {
+	fs := flag.NewFlagSet("verify-segment", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "path to config.json")
+	dataDir := fs.String("data-dir", "", "override data directory")
+	segID := fs.String("id", "", "segment ID in index.db")
+	filePath := fs.String("path", "", "direct path to an .mp4 or .mp4.slg file")
+	remote := fs.Bool("remote", false, "also verify remote object via backend Head/Metadata")
+	_ = fs.Parse(args)
+
+	cfg, err := loadConfigWithFlags(*cfgPath, *dataDir)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+	masterKey, err := optionalMasterKey(cfg)
+	if err != nil {
+		log.Fatalf("master key error: %v", err)
+	}
+
+	if *segID != "" {
+		db, err := index.OpenReadOnly(context.Background(), cfg.DBPath())
+		if err != nil {
+			log.Fatalf("open db: %v", err)
+		}
+		defer db.Close()
+		seg, err := index.GetSegment(context.Background(), db, *segID)
+		if err != nil || seg == nil {
+			log.Fatalf("segment %q not found", *segID)
+		}
+		res := map[string]any{
+			"segment_id": seg.SegmentID,
+			"local_path": seg.LocalPath,
+		}
+		if seg.CipherBytes > 0 || crypto.VerifySLGHeader(seg.LocalPath) == nil {
+			if len(masterKey) != crypto.KeySize {
+				log.Fatalf("SLG1 verification requires SCREENLOG_MASTER_KEY")
+			}
+			dek, err := crypto.DeriveDEK(masterKey, seg.SegmentID)
+			if err != nil {
+				log.Fatalf("derive DEK: %v", err)
+			}
+			vr, err := crypto.VerifySLGFile(dek, seg.SegmentID, seg.LocalPath, seg.SHA256Plain, seg.SHA256Cipher)
+			if err != nil {
+				log.Fatalf("SLG1 verification failed: %v", err)
+			}
+			res["local_ok"] = true
+			res["plain_bytes"] = vr.PlainBytes
+			res["cipher_bytes"] = vr.CipherBytes
+			res["sha256_plain"] = vr.SHA256Plain
+			res["sha256_cipher"] = vr.SHA256Cipher
+		} else {
+			sz, sum, err := crypto.FileSizeAndSHA256(seg.LocalPath)
+			if err != nil {
+				log.Fatalf("hash local segment: %v", err)
+			}
+			if seg.SHA256Plain != "" && !strings.EqualFold(sum, seg.SHA256Plain) {
+				log.Fatalf("plain sha256 mismatch: got %s, want %s", sum, seg.SHA256Plain)
+			}
+			res["local_ok"] = true
+			res["plain_bytes"] = sz
+			res["sha256_plain"] = sum
+		}
+		if *remote && seg.RemoteKey != "" {
+			backend, err := storage.BuildBackendFromConfig(cfg)
+			if err != nil {
+				log.Fatalf("init backend: %v", err)
+			}
+			vf, ok := backend.(storage.Verifier)
+			if !ok {
+				res["remote_verified"] = "unsupported"
+			} else {
+				m := contracts.SegmentManifest{
+					SegmentID:    seg.SegmentID,
+					DeviceID:     seg.DeviceID,
+					CipherBytes:  seg.CipherBytes,
+					SHA256Cipher: seg.SHA256Cipher,
+					SHA256Plain:  seg.SHA256Plain,
+				}
+				if err := vf.VerifySegment(context.Background(), seg.RemoteKey, m); err != nil {
+					log.Fatalf("remote verification failed: %v", err)
+				}
+				res["remote_ok"] = true
+				res["remote_key"] = seg.RemoteKey
+			}
+		}
+		printJSON(res)
+		return
+	}
+
+	if *filePath != "" {
+		sz, sum, err := crypto.FileSizeAndSHA256(*filePath)
+		if err != nil {
+			log.Fatalf("hash file: %v", err)
+		}
+		printJSON(map[string]any{
+			"path":   *filePath,
+			"bytes":  sz,
+			"sha256": sum,
+			"slg1":   crypto.VerifySLGHeader(*filePath) == nil,
+		})
+		return
+	}
+
+	log.Fatalf("usage: screenlog-client verify-segment (--id <segment_id> [--remote] | --path <file>)")
+}
+
 func printUsage() {
-	fmt.Println("Usage: screenlog-client <run|serve|version|config|check-permission|record|status|ocr|search|timeline|prune|recover|mcp-stdio|mcp-http|serve-stub>")
+	fmt.Println("Usage: screenlog-client <run|serve|version|config|check-permission|record|status|storage-status|upload-now|gdrive-auth|verify-segment|ocr|search|timeline|prune|recover|mcp-stdio|mcp-http|serve-stub>")
 }
