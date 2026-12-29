@@ -18,14 +18,6 @@ case "$(uname -s)" in
   MINGW* | MSYS*) OS=windows ;;
   *) echo "unsupported OS" >&2; exit 1 ;;
 esac
-PYTHON=""
-for candidate in python3 python; do
-  if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c "import http.server" >/dev/null 2>&1; then
-    PYTHON="$(command -v "$candidate")"
-    break
-  fi
-done
-[[ -n "$PYTHON" ]] || { echo "python with http.server not found" >&2; exit 1; }
 FEED_PID=""
 
 native() { if [[ $OS == windows ]]; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
@@ -40,6 +32,9 @@ cleanup() {
   stop_app
   [[ -n $FEED_PID ]] && kill "$FEED_PID" 2>/dev/null
   if [[ $status != 0 ]]; then
+    echo "--- feed.log ---" >&2
+    tail -n 20 "$WORK/feed.log" 2>/dev/null || true
+    echo "--- app.log ---" >&2
     tail -n 40 "$WORK/data/logs/app.log" 2>/dev/null || true
   fi
   if [[ $OS == windows && -f "$WORK/install/unins000.exe" ]]; then
@@ -81,10 +76,36 @@ publish() { # VERSION PACKAGE_PATH KEYDIR
     "$PLATFORM=$(native "$WORK/feed/$(basename "$2")")"
 }
 
-"$PYTHON" -I -m http.server "$FEED_PORT" --bind 127.0.0.1 --directory "$(native "$WORK/feed")" >/dev/null 2>&1 &
-FEED_PID=$!
-
 publish 0.1.1 "$WORK/v2/$PACKAGE" "$WORK/keys"
+
+cat >"$WORK/feed_server.go" <<'EOF'
+package main
+
+import (
+	"log"
+	"net/http"
+	"os"
+)
+
+func main() {
+	log.Fatal(http.ListenAndServe(os.Args[1], http.FileServer(http.Dir(os.Args[2]))))
+}
+EOF
+FEED_BIN="$WORK/feed-server"
+[[ $OS == windows ]] && FEED_BIN+=".exe"
+(cd "$CLIENT" && go build -o "$FEED_BIN" "$(native "$WORK/feed_server.go")")
+MSYS2_ARG_CONV_EXCL='*' "$FEED_BIN" "127.0.0.1:$FEED_PORT" "$(native "$WORK/feed")" >"$WORK/feed.log" 2>&1 &
+FEED_PID=$!
+for _ in $(seq 20); do
+  if curl -fsS -m 2 "http://127.0.0.1:$FEED_PORT/update.json" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.5
+done
+curl -fsS -m 5 "http://127.0.0.1:$FEED_PORT/update.json" >/dev/null || {
+  echo "feed server not reachable at http://127.0.0.1:$FEED_PORT/update.json" >&2
+  exit 1
+}
 export SCREENLOG_UPDATE_FEED="http://127.0.0.1:$FEED_PORT/update.json"
 SCREENLOG_UPDATE_PUBKEY="$(cat "$WORK/keys/update.pub")"
 export SCREENLOG_UPDATE_PUBKEY
