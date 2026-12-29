@@ -61,18 +61,46 @@ jobs:
         working-directory: screenlog-server
         shell: bash
         run: |
-          go vet ./...
-          go test ./...
-          go build -trimpath -o "$RUNNER_TEMP/screenlog-server" ./cmd/screenlog-server
+          set -euo pipefail
+          EXT=""; [[ "$RUNNER_OS" == "Windows" ]] && EXT=".exe"
+          run_check() {
+            local label="$1"; shift
+            local log="$RUNNER_TEMP/check.log"
+            if ! "$@" >"$log" 2>&1; then
+              cat "$log"
+              local msg
+              msg="$(tail -n 20 "$log" | sed 's/%/%25/g; s/\r//g' | tr '\n' ' ' | cut -c1-1000)"
+              echo "::error title=${label}::${msg}"
+              exit 1
+            fi
+            cat "$log"
+          }
+          run_check "server go vet" go vet ./...
+          run_check "server go test" go test ./...
+          run_check "server go build" go build -trimpath -o "$RUNNER_TEMP/screenlog-server${EXT}" ./cmd/screenlog-server
 
       - name: Vet, test, and build client tools
         working-directory: screenlog-client
         shell: bash
         run: |
-          go vet ./...
-          go test ./...
-          go build -trimpath -o "$RUNNER_TEMP/screenlog-client" ./cmd/screenlog-client
-          go build -trimpath -o "$RUNNER_TEMP/screenlog-release" ./cmd/screenlog-release
+          set -euo pipefail
+          EXT=""; [[ "$RUNNER_OS" == "Windows" ]] && EXT=".exe"
+          run_check() {
+            local label="$1"; shift
+            local log="$RUNNER_TEMP/check.log"
+            if ! "$@" >"$log" 2>&1; then
+              cat "$log"
+              local msg
+              msg="$(tail -n 20 "$log" | sed 's/%/%25/g; s/\r//g' | tr '\n' ' ' | cut -c1-1000)"
+              echo "::error title=${label}::${msg}"
+              exit 1
+            fi
+            cat "$log"
+          }
+          run_check "client go vet" go vet ./...
+          run_check "client go test" go test ./...
+          run_check "client go build" go build -trimpath -o "$RUNNER_TEMP/screenlog-client${EXT}" ./cmd/screenlog-client
+          run_check "release tool go build" go build -trimpath -o "$RUNNER_TEMP/screenlog-release${EXT}" ./cmd/screenlog-release
 
       - name: Ensure Windows packaging tools
         if: runner.os == 'Windows'
@@ -117,4 +145,13 @@ jobs:
         shell: bash
         env:
           SIGN_IDENTITY: "-"
-        run: bash scripts/update-e2e.sh
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/update-e2e.log"
+          if ! bash scripts/update-e2e.sh >"$log" 2>&1; then
+            cat "$log"
+            msg="$(tail -n 25 "$log" | sed 's/%/%25/g; s/\r//g' | tr '\n' ' ' | cut -c1-1000)"
+            echo "::error title=update-e2e::${msg}"
+            exit 1
+          fi
+          cat "$log"

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -222,7 +223,7 @@ func TestGDriveBackendPKCEAndResumableMock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("token file perm should be 0600, got %o", info.Mode().Perm())
 	}
 	if err := gd.HealthCheck(ctx); err != nil {

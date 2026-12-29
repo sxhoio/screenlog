@@ -83,6 +83,10 @@ func TestRecorderPipelineDedupExcludePauseAndEncrypt(t *testing.T) {
 	cfg.EncryptLocal = true
 	cfg.Codec = "auto"
 
+	if _, err := codec.NewSegmentEncoder(codec.Options{Codec: "auto", Quality: 60, FPS: 1.0, FragmentSeconds: 2}); err != nil {
+		t.Skipf("no video encoder available: %v", err)
+	}
+
 	masterKey := make([]byte, crypto.KeySize)
 	if _, err := rand.Read(masterKey); err != nil {
 		t.Fatal(err)
@@ -212,7 +216,7 @@ func TestCrashRecoveryAndInstanceLock(t *testing.T) {
 
 	enc, err := codec.NewSegmentEncoder(codec.Options{Codec: "auto", Quality: 60, FPS: 1.0, FragmentSeconds: 1})
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("no video encoder available: %v", err)
 	}
 	if err := enc.Open(partPath, 320, 240); err != nil {
 		t.Fatal(err)

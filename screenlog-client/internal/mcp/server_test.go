@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -481,7 +482,11 @@ func TestHTTPStreamableBothModes(t *testing.T) {
 func TestRealBinaryStdioAndHTTP(t *testing.T) {
 	dataDir, _, base := seedTestDB(t)
 
-	binPath := filepath.Join(t.TempDir(), "screenlog-client")
+	binName := "screenlog-client"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	binPath := filepath.Join(t.TempDir(), binName)
 	build := exec.Command("go", "build", "-ldflags=-s -w", "-o", binPath, "../../cmd/screenlog-client")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build failed: %v\n%s", err, string(out))
@@ -523,7 +528,11 @@ func TestRealBinaryStdioAndHTTP(t *testing.T) {
 			t.Fatalf("cmd.Start: %v", err)
 		}
 		defer func() {
-			_ = cmd.Process.Signal(os.Interrupt)
+			if runtime.GOOS == "windows" {
+				_ = cmd.Process.Kill()
+			} else {
+				_ = cmd.Process.Signal(os.Interrupt)
+			}
 			_ = cmd.Wait()
 		}()
 
