@@ -149,6 +149,15 @@ func Prune(ctx context.Context, db *sql.DB, pol RetentionPolicy) (PruneReport, e
 				rep.DeletedSegIDs = append(rep.DeletedSegIDs, sf.id)
 			}
 		}
+		// Also expire standalone synced frames and pause events older than MaxAge
+		// (e.g., when client syncs text index without uploading video segments to this server).
+		_, _ = db.ExecContext(ctx, `DELETE FROM frames_fts WHERE frame_id IN (SELECT frame_id FROM frames WHERE ts_ms < ?)`, cutoffMs)
+		if res, fErr := db.ExecContext(ctx, `DELETE FROM frames WHERE ts_ms < ?`, cutoffMs); fErr == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				_, _ = db.ExecContext(ctx, `DELETE FROM ocr_texts WHERE text_hash NOT IN (SELECT text_hash FROM frames WHERE text_hash <> '')`)
+			}
+		}
+		_, _ = db.ExecContext(ctx, `DELETE FROM pause_events WHERE ts_ms < ?`, cutoffMs)
 	}
 
 	// 4. Enforce disk cap by evicting oldest segments with local files.

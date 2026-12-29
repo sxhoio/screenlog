@@ -38,5 +38,12 @@ go test ./...
 
 ## Verification Status
 
-- Tested locally on macOS arm64: config, SQLite FTS5/CJK search & timeline, retention cleanup, resumable chunked upload + resume + SHA-256 verification + idempotency, external HTTP OCR worker + immediate temp image cleanup, local & mock-S3 relay, Bearer auth (`503`/`401`/`200`), real MCP Streamable HTTP client SDK calls, embedded Web UI shell, and live `127.0.0.1` server smoke test.
-- **Not verified**: Docker image build (`docker-compose.yml` syntax validated via `docker-compose config`, image build skipped to avoid pulling base images onto disk), real `PP-OCRv5` ONNX model inference (no model weights downloaded), real S3/R2/MinIO bucket credentials, real Google Drive OAuth authorization.
+- Tested locally on macOS arm64: config, SQLite FTS5/CJK search & timeline, retention cleanup (segments, standalone expired frames/pauses, expired upload sessions, expired OCR temp images), resumable chunked upload + resume + SHA-256 verification + idempotency, external HTTP OCR worker + immediate temp image cleanup + `skip_index` privacy boundary, local & mock-S3 relay, Bearer auth (`503`/`401`/`200`), real MCP Streamable HTTP client SDK calls, embedded Web UI shell, live `127.0.0.1` server smoke test, and **real client-to-server E2E with stop/restart catch-up**.
+- **Docker image build & startup verified**: Alpine multi-stage image built and started bound to `127.0.0.1` — reported healthy, rejected unauthenticated requests with `401`, accepted Bearer-authenticated requests with `200`, and test containers/volumes/images were cleaned up afterward.
+- **Not verified**: real `PP-OCRv5` ONNX model inference (no model weights downloaded), real S3/R2/MinIO bucket credentials, real Google Drive OAuth authorization.
+
+## Privacy, Index Sync & Retention Semantics
+
+- `server_sync_index` on `screenlog-client` defaults to **`false`**. When off, the client never calls `POST /v1/index/frames`, and `cloud_relay` OCR requests send `skip_index: true` so recognized text is returned transiently and **not** written into `frames` / `frames_fts` (temp image is deleted immediately when `retention_hours=0`).
+- When the user explicitly enables `server_sync_index`, the client uploads **plaintext OCR text, app names, window titles, and pause events** to `POST /v1/index/frames` (video segments remain client-side E2EE encrypted).
+- **Retention**: Client-side local expiration/disk-cap cleanup does **not** delete server-side records. The server manages retention independently using its own `retention_days` and `max_disk_bytes` policy (`store.Prune` removes expired segments, standalone expired frames/pause events, orphaned `ocr_texts`, expired upload sessions, and expired OCR temp images).

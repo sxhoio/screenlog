@@ -156,6 +156,7 @@ func TestStoreRetentionPrune(t *testing.T) {
 	})
 	_, _ = UpsertFrames(ctx, db, "d1", []contracts.FrameRecord{
 		{FrameID: "f-old", SegmentID: "seg-old", CapturedAt: now.Add(-40 * 24 * time.Hour), AppName: "OldApp", OCRText: "过期测试内容"},
+		{FrameID: "f-old-standalone", SegmentID: "", CapturedAt: now.Add(-40 * 24 * time.Hour), AppName: "OldApp", OCRText: "孤立过期索引"},
 		{FrameID: "f-new", SegmentID: "seg-new", CapturedAt: now.Add(-time.Hour), AppName: "NewApp", OCRText: "最新保留内容"},
 	}, now)
 
@@ -183,6 +184,10 @@ func TestStoreRetentionPrune(t *testing.T) {
 	hits, _ := SearchFrames(ctx, db, SearchOptions{Query: "过期测试"})
 	if len(hits) != 0 {
 		t.Fatalf("expected old frame deleted from FTS, got %d", len(hits))
+	}
+	hits, _ = SearchFrames(ctx, db, SearchOptions{Query: "孤立过期"})
+	if len(hits) != 0 {
+		t.Fatalf("expected standalone expired frame deleted from FTS, got %d", len(hits))
 	}
 	hits, _ = SearchFrames(ctx, db, SearchOptions{Query: "最新保留"})
 	if len(hits) != 1 {

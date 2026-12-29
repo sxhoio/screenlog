@@ -102,6 +102,7 @@ CREATE TABLE IF NOT EXISTS ocr_jobs (
     image_path      TEXT NOT NULL DEFAULT '',
     image_mime      TEXT NOT NULL DEFAULT '',
     retention_hours INTEGER NOT NULL DEFAULT 0,
+    skip_index      INTEGER NOT NULL DEFAULT 0,
     expires_at_ms   INTEGER NOT NULL DEFAULT 0,
     latency_ms      INTEGER NOT NULL DEFAULT 0,
     error           TEXT NOT NULL DEFAULT '',

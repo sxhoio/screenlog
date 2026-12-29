@@ -189,6 +189,7 @@ func (m *Manager) Submit(ctx context.Context, req contracts.OCRJobRequest) (cont
 		ImagePath:      imgPath,
 		ImageMIME:      mime,
 		RetentionHours: retHrs,
+		SkipIndex:      req.SkipIndex,
 		ExpiresAtMs:    expiresMs,
 		CreatedAtMs:    nowMs,
 		UpdatedAtMs:    nowMs,
@@ -265,8 +266,9 @@ func (m *Manager) processOne(row store.OCRJobRow) {
 		row.Status = "done"
 		row.FullText = res.FullText
 		row.Blocks = res.Blocks
-		// Index recognized text if frame timestamp was provided.
-		if row.CapturedAtMs > 0 && row.DeviceID != "" && strings.TrimSpace(res.FullText) != "" {
+		// Index recognized text only when client allows server-side indexing (!SkipIndex)
+		// and a frame timestamp was provided.
+		if !row.SkipIndex && row.CapturedAtMs > 0 && row.DeviceID != "" && strings.TrimSpace(res.FullText) != "" {
 			_, _ = store.UpsertFrames(ctx, m.db, row.DeviceID, []contracts.FrameRecord{{
 				FrameID:     row.FrameID,
 				DeviceID:    row.DeviceID,

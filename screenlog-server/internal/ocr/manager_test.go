@@ -95,4 +95,40 @@ func TestExternalOCRManagerAndTempCleanup(t *testing.T) {
 	if err != nil || len(hits) != 1 || hits[0].FrameID != "f-cloud-1" {
 		t.Fatalf("expected indexed OCR frame, got %+v (err=%v)", hits, err)
 	}
+
+	// Submit with SkipIndex=true (simulating client server_sync_index=false):
+	// must return OCR text and delete temp image WITHOUT persisting into frames/frames_fts.
+	skipResp, err := mgr.Submit(ctx, contracts.OCRJobRequest{
+		FrameID:        "f-skip-idx",
+		DeviceID:       "mac-1",
+		CapturedAt:     time.Date(2026, 12, 29, 11, 5, 0, 0, time.UTC),
+		AppName:        "Safari",
+		WindowTitle:    "Private",
+		ImageMIME:      "image/png",
+		ImageBase64:    base64.StdEncoding.EncodeToString([]byte("fake-png-bytes")),
+		RetentionHours: 0,
+		SkipIndex:      true,
+	})
+	if err != nil {
+		t.Fatalf("submit skip_index failed: %v", err)
+	}
+	var skipGot *contracts.OCRJobResponse
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		skipGot, err = mgr.Get(ctx, skipResp.JobID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if skipGot.Status != "queued" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if skipGot == nil || skipGot.Status != "done" || skipGot.FullText == "" {
+		t.Fatalf("unexpected skip_index ocr result: %+v", skipGot)
+	}
+	fr, _ := store.GetFrame(ctx, db, "f-skip-idx")
+	if fr != nil {
+		t.Fatalf("expected f-skip-idx NOT persisted in frames when skip_index=true, got %+v", fr)
+	}
 }

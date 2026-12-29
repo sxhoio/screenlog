@@ -169,6 +169,7 @@ type OCRJobRequest struct {
 	ImageMIME      string    `json:"image_mime"`
 	ImageBase64    string    `json:"image_base64"`
 	RetentionHours int       `json:"retention_hours,omitempty"`
+	SkipIndex      bool      `json:"skip_index,omitempty"`
 }
 
 // OCRBlock represents a recognized text line with normalized bounding box [0..1].

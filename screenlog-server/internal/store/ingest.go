@@ -81,6 +81,7 @@ type OCRJobRow struct {
 	ImagePath      string
 	ImageMIME      string
 	RetentionHours int
+	SkipIndex      bool
 	ExpiresAtMs    int64
 	LatencyMS      int64
 	Error          string
@@ -657,12 +658,12 @@ func InsertOCRJob(ctx context.Context, db *sql.DB, j OCRJobRow) error {
 		INSERT INTO ocr_jobs (
 			job_id, frame_id, device_id, captured_at_ms, app_name, window_title,
 			languages_json, status, engine, full_text, blocks_json,
-			image_path, image_mime, retention_hours, expires_at_ms,
+			image_path, image_mime, retention_hours, skip_index, expires_at_ms,
 			latency_ms, error, created_at_ms, updated_at_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, j.JobID, j.FrameID, j.DeviceID, j.CapturedAtMs, j.AppName, j.WindowTitle,
 		string(langsJSON), j.Status, j.Engine, j.FullText, string(blocksJSON),
-		j.ImagePath, j.ImageMIME, j.RetentionHours, j.ExpiresAtMs,
+		j.ImagePath, j.ImageMIME, j.RetentionHours, boolToInt(j.SkipIndex), j.ExpiresAtMs,
 		j.LatencyMS, j.Error, j.CreatedAtMs, j.UpdatedAtMs)
 	return err
 }
@@ -684,17 +685,18 @@ func UpdateOCRJob(ctx context.Context, db *sql.DB, j OCRJobRow) error {
 func GetOCRJob(ctx context.Context, db *sql.DB, jobID string) (*OCRJobRow, error) {
 	var j OCRJobRow
 	var langsJSON, blocksJSON string
+	var skipIdx int
 	err := db.QueryRowContext(ctx, `
 		SELECT job_id, frame_id, device_id, captured_at_ms, app_name, window_title,
 		       languages_json, status, engine, full_text, blocks_json,
-		       image_path, image_mime, retention_hours, expires_at_ms,
+		       image_path, image_mime, retention_hours, skip_index, expires_at_ms,
 		       latency_ms, error, created_at_ms, updated_at_ms
 		FROM ocr_jobs
 		WHERE job_id = ?
 	`, jobID).Scan(
 		&j.JobID, &j.FrameID, &j.DeviceID, &j.CapturedAtMs, &j.AppName, &j.WindowTitle,
 		&langsJSON, &j.Status, &j.Engine, &j.FullText, &blocksJSON,
-		&j.ImagePath, &j.ImageMIME, &j.RetentionHours, &j.ExpiresAtMs,
+		&j.ImagePath, &j.ImageMIME, &j.RetentionHours, &skipIdx, &j.ExpiresAtMs,
 		&j.LatencyMS, &j.Error, &j.CreatedAtMs, &j.UpdatedAtMs,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -703,7 +705,15 @@ func GetOCRJob(ctx context.Context, db *sql.DB, jobID string) (*OCRJobRow, error
 	if err != nil {
 		return nil, err
 	}
+	j.SkipIndex = skipIdx != 0
 	_ = json.Unmarshal([]byte(langsJSON), &j.Languages)
 	_ = json.Unmarshal([]byte(blocksJSON), &j.Blocks)
 	return &j, nil
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
