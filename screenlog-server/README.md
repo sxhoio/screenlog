@@ -11,7 +11,7 @@ Optional self-hosted companion server for **ScreenLog**:
 - Token-authenticated **MCP Streamable HTTP** server at `/mcp` (`screenlog_get_moment`, `screenlog_search`, `screenlog_daily_timeline`, `screenlog_devices`, `screenlog_status`).
 - `Dockerfile`, `docker-compose.yml`, and `.env.example` (default binding `127.0.0.1:48080`).
 
-**Note:** `screenlog-client` works completely standalone; this server is strictly optional.
+**Note:** `screenlog-client` works completely standalone; this server is strictly optional. See `../docs/USAGE.md` for one-click dual-mode startup (`../scripts/start.sh --mode server`) and end-to-end verification (`../scripts/verify.sh`).
 
 ## Quick Start (Loopback Only)
 
