@@ -134,6 +134,43 @@ type SegmentSummary struct {
 	StorageState   string `json:"storage_state"`
 	RemoteKey      string `json:"remote_key,omitempty"`
 	RelayError     string `json:"relay_error,omitempty"`
+	RelayAttempts  int    `json:"relay_attempts,omitempty"`
+	RelayedAt      string `json:"relayed_at,omitempty"`
+	CreatedAt      string `json:"created_at,omitempty"`
+}
+
+// UploadSessionSummary summarizes a resumable chunked upload session.
+type UploadSessionSummary struct {
+	UploadID      string `json:"upload_id"`
+	SegmentID     string `json:"segment_id"`
+	DeviceID      string `json:"device_id"`
+	ChunkSize     int64  `json:"chunk_size"`
+	TotalParts    int    `json:"total_parts"`
+	ReceivedParts int    `json:"received_parts"`
+	Status        string `json:"status"` // open | committed | expired
+	ExpiresAt     string `json:"expires_at"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
+}
+
+// OCRJobSummary summarizes a server-side cloud OCR job for management views.
+type OCRJobSummary struct {
+	JobID          string     `json:"job_id"`
+	FrameID        string     `json:"frame_id"`
+	DeviceID       string     `json:"device_id"`
+	CapturedAt     string     `json:"captured_at,omitempty"`
+	AppName        string     `json:"app_name,omitempty"`
+	WindowTitle    string     `json:"window_title,omitempty"`
+	Status         string     `json:"status"` // queued | done | failed | purged
+	Engine         string     `json:"engine"`
+	FullText       string     `json:"full_text,omitempty"`
+	Blocks         []OCRBlock `json:"blocks,omitempty"`
+	LatencyMS      int64      `json:"latency_ms,omitempty"`
+	Error          string     `json:"error,omitempty"`
+	SkipIndex      bool       `json:"skip_index,omitempty"`
+	RetentionHours int        `json:"retention_hours,omitempty"`
+	CreatedAt      string     `json:"created_at"`
+	UpdatedAt      string     `json:"updated_at"`
 }
 
 // PauseEventRecord represents a synced pause/resume audit event.

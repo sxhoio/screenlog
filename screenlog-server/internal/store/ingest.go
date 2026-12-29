@@ -394,7 +394,7 @@ func (s SegmentRow) ToManifest() contracts.SegmentManifest {
 
 // ToSummary converts a SegmentRow to API summary format.
 func (s SegmentRow) ToSummary() contracts.SegmentSummary {
-	return contracts.SegmentSummary{
+	out := contracts.SegmentSummary{
 		SegmentID:      s.SegmentID,
 		DeviceID:       s.DeviceID,
 		DisplayID:      s.DisplayID,
@@ -412,7 +412,15 @@ func (s SegmentRow) ToSummary() contracts.SegmentSummary {
 		StorageState:   s.StorageState,
 		RemoteKey:      s.RemoteKey,
 		RelayError:     s.RelayError,
+		RelayAttempts:  s.RelayAttempts,
 	}
+	if s.RelayedAtMs > 0 {
+		out.RelayedAt = time.UnixMilli(s.RelayedAtMs).UTC().Format(time.RFC3339)
+	}
+	if s.CreatedAtMs > 0 {
+		out.CreatedAt = time.UnixMilli(s.CreatedAtMs).UTC().Format(time.RFC3339)
+	}
+	return out
 }
 
 // ListSegments returns non-deleted segments filtered optionally by deviceID and state.
@@ -709,6 +717,111 @@ func GetOCRJob(ctx context.Context, db *sql.DB, jobID string) (*OCRJobRow, error
 	_ = json.Unmarshal([]byte(langsJSON), &j.Languages)
 	_ = json.Unmarshal([]byte(blocksJSON), &j.Blocks)
 	return &j, nil
+}
+
+// ListUploadSessions returns recent upload sessions with received part counts.
+func ListUploadSessions(ctx context.Context, db *sql.DB, deviceID, status string, limit int) ([]contracts.UploadSessionSummary, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var where []string
+	var args []any
+	if d := strings.TrimSpace(deviceID); d != "" {
+		where = append(where, "u.device_id = ?")
+		args = append(args, d)
+	}
+	if st := strings.TrimSpace(status); st != "" {
+		where = append(where, "u.status = ?")
+		args = append(args, st)
+	}
+	q := `
+		SELECT u.upload_id, u.segment_id, u.device_id, u.chunk_size, u.total_parts,
+		       (SELECT COUNT(*) FROM upload_parts p WHERE p.upload_id = u.upload_id),
+		       u.status, u.expires_at_ms, u.created_at_ms, u.updated_at_ms
+		FROM upload_sessions u
+	`
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += " ORDER BY u.updated_at_ms DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]contracts.UploadSessionSummary, 0)
+	for rows.Next() {
+		var u contracts.UploadSessionSummary
+		var expMs, crMs, upMs int64
+		if err := rows.Scan(
+			&u.UploadID, &u.SegmentID, &u.DeviceID, &u.ChunkSize, &u.TotalParts,
+			&u.ReceivedParts, &u.Status, &expMs, &crMs, &upMs,
+		); err != nil {
+			return nil, err
+		}
+		u.ExpiresAt = time.UnixMilli(expMs).UTC().Format(time.RFC3339)
+		u.CreatedAt = time.UnixMilli(crMs).UTC().Format(time.RFC3339)
+		u.UpdatedAt = time.UnixMilli(upMs).UTC().Format(time.RFC3339)
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// ListOCRJobs returns recent server-side OCR jobs ordered newest first.
+func ListOCRJobs(ctx context.Context, db *sql.DB, deviceID, status string, limit int) ([]contracts.OCRJobSummary, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var where []string
+	var args []any
+	if d := strings.TrimSpace(deviceID); d != "" {
+		where = append(where, "device_id = ?")
+		args = append(args, d)
+	}
+	if st := strings.TrimSpace(status); st != "" {
+		where = append(where, "status = ?")
+		args = append(args, st)
+	}
+	q := `
+		SELECT job_id, frame_id, device_id, captured_at_ms, app_name, window_title,
+		       status, engine, full_text, blocks_json, latency_ms, error,
+		       skip_index, retention_hours, created_at_ms, updated_at_ms
+		FROM ocr_jobs
+	`
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += " ORDER BY created_at_ms DESC LIMIT ?"
+	args = append(args, limit)
+	rows, err := db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]contracts.OCRJobSummary, 0)
+	for rows.Next() {
+		var j contracts.OCRJobSummary
+		var capMs, crMs, upMs int64
+		var blocksJSON string
+		var skipIdx int
+		if err := rows.Scan(
+			&j.JobID, &j.FrameID, &j.DeviceID, &capMs, &j.AppName, &j.WindowTitle,
+			&j.Status, &j.Engine, &j.FullText, &blocksJSON, &j.LatencyMS, &j.Error,
+			&skipIdx, &j.RetentionHours, &crMs, &upMs,
+		); err != nil {
+			return nil, err
+		}
+		j.SkipIndex = skipIdx != 0
+		if capMs > 0 {
+			j.CapturedAt = time.UnixMilli(capMs).UTC().Format(time.RFC3339)
+		}
+		j.CreatedAt = time.UnixMilli(crMs).UTC().Format(time.RFC3339)
+		j.UpdatedAt = time.UnixMilli(upMs).UTC().Format(time.RFC3339)
+		_ = json.Unmarshal([]byte(blocksJSON), &j.Blocks)
+		out = append(out, j)
+	}
+	return out, rows.Err()
 }
 
 func boolToInt(b bool) int {

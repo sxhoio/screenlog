@@ -38,6 +38,7 @@ type Options struct {
 // and Bearer-protected /mcp Streamable HTTP endpoint.
 func NewHandler(opts Options) http.Handler {
 	mux := http.NewServeMux()
+	startedAt := time.Now().UTC()
 	authToken := opts.AuthToken
 	if authToken == "" {
 		authToken = opts.Config.AuthToken
@@ -45,17 +46,17 @@ func NewHandler(opts Options) http.Handler {
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"service":       "screenlog-server",
-			"api":           contracts.APIVersion,
-			"status":        "ok",
-			"auth_ready":    authToken != "",
-			"ocr_engine":    opts.Config.OCREngine,
-			"relay_mode":    opts.Config.RelayMode,
+			"service":    "screenlog-server",
+			"api":        contracts.APIVersion,
+			"status":     "ok",
+			"auth_ready": authToken != "",
+			"ocr_engine": opts.Config.OCREngine,
+			"relay_mode": opts.Config.RelayMode,
 		})
 	})
 
 	protected := http.NewServeMux()
-	protected.HandleFunc("GET /v1/status", handleStatus(opts))
+	protected.HandleFunc("GET /v1/status", handleStatus(opts, startedAt))
 	protected.HandleFunc("POST /v1/devices/register", handleDeviceRegister(opts))
 	protected.HandleFunc("GET /v1/devices", handleDeviceList(opts))
 
@@ -64,13 +65,17 @@ func NewHandler(opts Options) http.Handler {
 	protected.HandleFunc("POST /v1/segments/{uploadID}/commit", handleSegmentCommit(opts))
 	protected.HandleFunc("GET /v1/segments", handleSegmentList(opts))
 	protected.HandleFunc("GET /v1/segments/{segmentID}", handleSegmentGet(opts))
+	protected.HandleFunc("DELETE /v1/segments/{segmentID}", handleSegmentDelete(opts))
+	protected.HandleFunc("GET /v1/uploads", handleUploadList(opts))
 
 	protected.HandleFunc("POST /v1/ocr/jobs", handleOCRSubmit(opts))
+	protected.HandleFunc("GET /v1/ocr/jobs", handleOCRList(opts))
 	protected.HandleFunc("GET /v1/ocr/jobs/{jobID}", handleOCRGet(opts))
 
 	protected.HandleFunc("POST /v1/index/frames", handleFrameSync(opts))
 	protected.HandleFunc("GET /v1/dates", handleDates(opts))
 	protected.HandleFunc("GET /v1/day", handleDay(opts))
+	protected.HandleFunc("GET /v1/moment", handleMoment(opts))
 	protected.HandleFunc("GET /v1/frames/{frameID}", handleFrameGet(opts))
 	protected.HandleFunc("GET /v1/search", handleSearch(opts))
 	protected.HandleFunc("GET /v1/timeline", handleTimeline(opts))
@@ -113,7 +118,7 @@ func requireBearer(expected string, next http.Handler) http.Handler {
 	})
 }
 
-func handleStatus(opts Options) http.HandlerFunc {
+func handleStatus(opts Options, startedAt time.Time) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if opts.DB == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "database not configured"})
@@ -134,15 +139,27 @@ func handleStatus(opts Options) http.HandlerFunc {
 			ocrEngine = opts.OCR.WorkerName()
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"service":         "screenlog-server",
-			"api":             contracts.APIVersion,
-			"data_dir":        opts.Config.DataDir,
-			"disk_used_bytes": used,
-			"disk_cap_bytes":  opts.Config.MaxDiskBytes,
-			"retention_days":  opts.Config.RetentionDays,
-			"ocr_engine":      ocrEngine,
-			"relay_mode":      relayMode,
-			"stats":           st,
+			"service":                  "screenlog-server",
+			"api":                      contracts.APIVersion,
+			"started_at":               startedAt.Format(time.RFC3339),
+			"uptime_sec":               int64(time.Since(startedAt).Seconds()),
+			"listen_addr":              opts.Config.ListenAddr,
+			"data_dir":                 opts.Config.DataDir,
+			"disk_used_bytes":          used,
+			"disk_cap_bytes":           opts.Config.MaxDiskBytes,
+			"retention_days":           opts.Config.RetentionDays,
+			"ocr_engine":               ocrEngine,
+			"ocr_workers":              opts.Config.OCRWorkers,
+			"ocr_queue_size":           opts.Config.OCRQueueSize,
+			"ocr_retention_hours":      opts.Config.OCRRetentionHours,
+			"relay_mode":               relayMode,
+			"local_relay_dir":          opts.Config.LocalRelayDir,
+			"s3_endpoint":              opts.Config.S3.Endpoint,
+			"s3_bucket":                opts.Config.S3.Bucket,
+			"gdrive_configured":        strings.TrimSpace(opts.Config.GDrive.ClientID) != "",
+			"upload_session_ttl_hours": opts.Config.UploadSessionTTLHours,
+			"prune_interval_minutes":   opts.Config.PruneIntervalMinutes,
+			"stats":                    st,
 		})
 	}
 }
@@ -287,6 +304,64 @@ func handleSegmentGet(opts Options) http.HandlerFunc {
 	}
 }
 
+func handleSegmentDelete(opts Options) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if opts.DB == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "database not configured"})
+			return
+		}
+		segID := strings.TrimSpace(r.PathValue("segmentID"))
+		freed, found, err := store.DeleteSegment(r.Context(), opts.DB, segID, time.Now())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if !found {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "segment not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"segment_id":  segID,
+			"deleted":     true,
+			"freed_bytes": freed,
+		})
+	}
+}
+
+func handleUploadList(opts Options) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if opts.DB == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "database not configured"})
+			return
+		}
+		q := r.URL.Query()
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		items, err := store.ListUploadSessions(r.Context(), opts.DB, q.Get("device_id"), q.Get("status"), limit)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	}
+}
+
+func handleOCRList(opts Options) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if opts.DB == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "database not configured"})
+			return
+		}
+		q := r.URL.Query()
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		items, err := store.ListOCRJobs(r.Context(), opts.DB, q.Get("device_id"), q.Get("status"), limit)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	}
+}
+
 func handleOCRSubmit(opts Options) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if opts.OCR == nil {
@@ -388,6 +463,52 @@ func handleDay(opts Options) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, data)
+	}
+}
+
+func handleMoment(opts Options) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if opts.DB == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "database not configured"})
+			return
+		}
+		q := r.URL.Query()
+		rawTS := strings.TrimSpace(q.Get("timestamp"))
+		if rawTS == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "timestamp (RFC3339) is required"})
+			return
+		}
+		ts, err := time.Parse(time.RFC3339, rawTS)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid timestamp (expected RFC3339)"})
+			return
+		}
+		winSec, _ := strconv.Atoi(q.Get("window_sec"))
+		if winSec <= 0 {
+			winSec = 60
+		}
+		if winSec > 3600 {
+			winSec = 3600
+		}
+		rec, err := store.GetMoment(r.Context(), opts.DB, q.Get("device_id"), ts, winSec)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if rec == nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"found":      false,
+				"timestamp":  rawTS,
+				"window_sec": winSec,
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"found":      true,
+			"timestamp":  rawTS,
+			"window_sec": winSec,
+			"frame":      rec,
+		})
 	}
 }
 

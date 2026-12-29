@@ -105,7 +105,7 @@ func TestBearerAuthRequired(t *testing.T) {
 	}
 
 	// Protected routes reject missing token.
-	for _, path := range []string{"/v1/search", "/v1/status", "/v1/devices", "/mcp"} {
+	for _, path := range []string{"/v1/search", "/v1/status", "/v1/devices", "/v1/moment", "/v1/ocr/jobs", "/v1/uploads", "/mcp"} {
 		rec = httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusUnauthorized {
@@ -257,12 +257,59 @@ func TestEndToEndUploadSyncOCRAndMCP(t *testing.T) {
 		t.Fatalf("mcp search failed: %+v err=%v", res, err)
 	}
 
-	// 4. Web UI shell is reachable.
-	uiResp, err := http.Get(srv.URL + "/")
-	if err != nil || uiResp.StatusCode != 200 {
-		t.Fatalf("expected / 200, got %v err=%v", uiResp, err)
+	// 4. Verify console management endpoints: /v1/status, /v1/moment, /v1/ocr/jobs, /v1/uploads, DELETE /v1/segments/{id}.
+	resp = doReq(http.MethodGet, "/v1/status", nil, nil)
+	var statusPayload map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&statusPayload)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || statusPayload["started_at"] == nil || statusPayload["ocr_workers"] == nil {
+		t.Fatalf("unexpected enriched status payload: %d %+v", resp.StatusCode, statusPayload)
 	}
-	uiResp.Body.Close()
+
+	resp = doReq(http.MethodGet, "/v1/moment?timestamp=2026-12-29T10:01:10Z&window_sec=60", nil, nil)
+	var momentRes map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&momentRes)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || momentRes["found"] != true {
+		t.Fatalf("expected moment hit, got %d %+v", resp.StatusCode, momentRes)
+	}
+
+	resp = doReq(http.MethodGet, "/v1/ocr/jobs?limit=10", nil, nil)
+	var ocrList struct {
+		Items []contracts.OCRJobSummary `json:"items"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&ocrList)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || len(ocrList.Items) != 1 || ocrList.Items[0].Status != "done" {
+		t.Fatalf("unexpected ocr jobs list: %d %+v", resp.StatusCode, ocrList)
+	}
+
+	resp = doReq(http.MethodGet, "/v1/uploads?limit=10", nil, nil)
+	var upList struct {
+		Items []contracts.UploadSessionSummary `json:"items"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&upList)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || len(upList.Items) != 1 || upList.Items[0].ReceivedParts != 2 {
+		t.Fatalf("unexpected uploads list: %d %+v", resp.StatusCode, upList)
+	}
+
+	resp = doReq(http.MethodDelete, "/v1/segments/seg-api-1", nil, nil)
+	var delRes map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&delRes)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || delRes["deleted"] != true {
+		t.Fatalf("expected segment delete 200, got %d %+v", resp.StatusCode, delRes)
+	}
+
+	// 5. Web UI shell & static assets are reachable.
+	for _, asset := range []string{"/", "/app.css", "/app.js"} {
+		uiResp, err := http.Get(srv.URL + asset)
+		if err != nil || uiResp.StatusCode != 200 {
+			t.Fatalf("expected %s 200, got %v err=%v", asset, uiResp, err)
+		}
+		uiResp.Body.Close()
+	}
 }
 
 type bearerTransport struct {

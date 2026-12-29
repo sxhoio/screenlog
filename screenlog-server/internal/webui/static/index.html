@@ -3,61 +3,763 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ScreenLog Server — 时间轴与搜索</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23181817'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%234c82ff'/%3E%3C/svg%3E" />
+  <title>ScreenLog Server — 服务端控制台</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2318181b'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%234f83ff' stroke-width='2.6'/%3E%3Ccircle cx='16' cy='16' r='2.6' fill='%23ffffff'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
+  <!-- Auth Gate -->
   <div class="auth-gate" id="authGate">
-    <form class="auth-card" id="authForm">
-      <div class="brand"><span class="brand-dot"></span><span>ScreenLog Server</span></div>
-      <p class="auth-desc">输入服务端 Bearer Token（<code>SCREENLOG_SERVER_TOKEN</code>）以访问多设备时间轴与全文搜索。令牌仅保存在当前标签页内存中（<code>sessionStorage</code>）。</p>
-      <input type="password" id="tokenInput" placeholder="输入访问令牌…" autocomplete="off" required />
-      <button type="submit" class="btn-primary">连接</button>
-      <div class="auth-error hidden" id="authError"></div>
-    </form>
-  </div>
+    <div class="auth-shell">
+      <form class="auth-card" id="authForm">
+        <div class="auth-brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="12" r="7.5" stroke="currentColor" stroke-width="2" />
+              <circle cx="12" cy="12" r="2.5" fill="currentColor" />
+            </svg>
+          </div>
+          <div>
+            <div class="brand-title">ScreenLog Server</div>
+            <div class="brand-sub">多设备密文中转 · 云端 OCR · 跨设备检索与 MCP 控制台</div>
+          </div>
+        </div>
 
-  <div class="app hidden" id="appRoot">
-    <header class="topbar">
-      <div class="topbar-left">
-        <div class="brand"><span class="brand-dot"></span><span>ScreenLog Server</span></div>
-        <select id="deviceSelect" class="select-sm" title="切换设备">
-          <option value="">全部设备</option>
-        </select>
-        <input type="date" id="datePicker" class="select-sm" title="选择日期" />
-      </div>
-      <form class="search-form" id="searchForm">
-        <input type="search" id="searchInput" placeholder="搜索跨设备 OCR 文本、应用或窗口…" autocomplete="off" />
-        <button type="submit" class="btn-ghost">搜索</button>
+        <div class="health-probe" id="healthProbe">
+          <span class="dot dot-muted" id="probeDot"></span>
+          <span id="probeText">正在探测服务端状态…</span>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="tokenInput">访问令牌（Bearer Token）</label>
+          <div class="input-with-action">
+            <input
+              type="password"
+              id="tokenInput"
+              placeholder="输入 SCREENLOG_SERVER_TOKEN…"
+              autocomplete="off"
+              spellcheck="false"
+              required
+            />
+            <button type="button" class="input-action-btn" id="toggleTokenVisBtn" title="显示或隐藏令牌" aria-label="显示或隐藏令牌">
+              <svg viewBox="0 0 20 20" fill="none"><path d="M2.5 10s2.8-5 7.5-5 7.5 5 7.5 5-2.8 5-7.5 5-7.5-5-7.5-5Z" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="10" r="2.2" stroke="currentColor" stroke-width="1.5"/></svg>
+            </button>
+          </div>
+          <p class="field-hint">
+            令牌仅保存在当前标签页内存（<code>sessionStorage</code>），不会写入 Cookie 或磁盘。使用一键脚本启动时位于 <code>.run/server.token</code>。
+          </p>
+        </div>
+
+        <div class="auth-error hidden" id="authError" role="alert"></div>
+
+        <button type="submit" class="btn btn-primary btn-lg" id="authSubmitBtn">
+          <span>连接控制台</span>
+        </button>
       </form>
-      <div class="topbar-right">
-        <span class="pill" id="statusPill">—</span>
-        <button type="button" class="btn-ghost" id="logoutBtn">退出</button>
-      </div>
-    </header>
-
-    <main class="layout">
-      <section class="panel timeline-panel">
-        <div class="panel-head">
-          <h2 id="listTitle">时间轴</h2>
-          <span class="muted" id="listMeta"></span>
-        </div>
-        <div class="date-chips" id="dateChips"></div>
-        <div class="list-body" id="listBody"></div>
-      </section>
-
-      <aside class="panel detail-panel">
-        <div class="panel-head">
-          <h2>详情</h2>
-          <button type="button" class="btn-ghost hidden" id="copyBtn">复制 OCR</button>
-        </div>
-        <div class="detail-body" id="detailBody">
-          <div class="empty">点击左侧任意时间块或搜索结果查看 OCR 原文与设备元数据。</div>
-        </div>
-      </aside>
-    </main>
+    </div>
   </div>
+
+  <!-- Main Console Shell -->
+  <div class="shell hidden" id="appRoot">
+    <!-- Sidebar -->
+    <aside class="sidebar" id="sidebar" aria-label="主导航">
+      <div class="sidebar-top">
+        <a href="#overview" class="sidebar-brand" data-route="overview">
+          <div class="brand-icon brand-icon-sm" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="12" r="7.5" stroke="currentColor" stroke-width="2.2" />
+              <circle cx="12" cy="12" r="2.5" fill="currentColor" />
+            </svg>
+          </div>
+          <div class="sidebar-brand-text">
+            <span class="sidebar-title">ScreenLog</span>
+            <span class="sidebar-tag" id="sidebarApiTag">SERVER · v1</span>
+          </div>
+        </a>
+        <button type="button" class="icon-btn mobile-only" id="closeSidebarBtn" aria-label="关闭菜单">✕</button>
+      </div>
+
+      <nav class="nav-list">
+        <a href="#overview" class="nav-item active" data-route="overview">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1.5" stroke="currentColor" stroke-width="1.6"/><rect x="11" y="3" width="6" height="6" rx="1.5" stroke="currentColor" stroke-width="1.6"/><rect x="3" y="11" width="6" height="6" rx="1.5" stroke="currentColor" stroke-width="1.6"/><rect x="11" y="11" width="6" height="6" rx="1.5" stroke="currentColor" stroke-width="1.6"/></svg>
+          <span>总览</span>
+        </a>
+        <a href="#timeline" class="nav-item" data-route="timeline">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.6"/><path d="M10 6v4.2l2.8 1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <span>回溯与搜索</span>
+          <span class="nav-badge hidden" id="navFramesBadge">0</span>
+        </a>
+        <a href="#segments" class="nav-item" data-route="segments">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3.5 6.5 10 3l6.5 3.5L10 10 3.5 6.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M3.5 10.2 10 13.7l6.5-3.5M3.5 13.8 10 17.3l6.5-3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>设备与分段</span>
+          <span class="nav-badge nav-badge-warn hidden" id="navRelayAlertBadge">0</span>
+        </a>
+        <a href="#ocr" class="nav-item" data-route="ocr">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 6V4h2M14 4h2v2M16 14v2h-2M6 16H4v-2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M7 8h6M7 10.5h4.5M7 13h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <span>云端 OCR</span>
+          <span class="nav-badge hidden" id="navOCRBadge">0</span>
+        </a>
+        <a href="#integrations" class="nav-item" data-route="integrations">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M7.5 12.5 12.5 7.5M8.2 6.2l1.4-1.4a3 3 0 0 1 4.2 4.2l-1.4 1.4M11.8 13.8l-1.4 1.4a3 3 0 1 1-4.2-4.2l1.4-1.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <span>接入与 MCP</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="posture-card" id="postureCard">
+          <div class="posture-head">
+            <span class="dot dot-ok" id="postureDot"></span>
+            <strong id="postureTitle">E2EE 纯密文模式</strong>
+          </div>
+          <div class="posture-desc" id="postureDesc">视频分段全程客户端加密</div>
+        </div>
+        <div class="sidebar-meta">
+          <span id="sidebarUptime">运行 —</span>
+          <span id="sidebarRelayTag">relay: —</span>
+        </div>
+      </div>
+    </aside>
+
+    <div class="sidebar-backdrop hidden" id="sidebarBackdrop"></div>
+
+    <!-- Main Column -->
+    <div class="main-col">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="icon-btn mobile-only" id="openSidebarBtn" aria-label="打开菜单">☰</button>
+          <div class="device-filter-wrap">
+            <span class="topbar-label">设备</span>
+            <select id="globalDeviceSelect" class="select-ctrl" aria-label="全局设备筛选">
+              <option value="">全部设备</option>
+            </select>
+          </div>
+        </div>
+
+        <form class="global-search" id="globalSearchForm" role="search">
+          <svg class="search-svg" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M13.2 13.2 17 17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <input
+            type="search"
+            id="globalSearchInput"
+            placeholder="全文检索已同步的 OCR 文本、应用或窗口…"
+            autocomplete="off"
+          />
+          <kbd class="kbd">⌘K</kbd>
+        </form>
+
+        <div class="topbar-right">
+          <select id="autoRefreshSelect" class="select-ctrl select-compact" title="自动刷新间隔" aria-label="自动刷新">
+            <option value="0">手动刷新</option>
+            <option value="15">15s 刷新</option>
+            <option value="60">60s 刷新</option>
+          </select>
+          <button type="button" class="icon-btn" id="refreshNowBtn" title="立即刷新 (R)" aria-label="立即刷新">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M16 10a6 6 0 1 1-1.6-4.1M16 4v3.5h-3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="themeToggleBtn" title="切换主题" aria-label="切换主题">◐</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="logoutBtn">退出</button>
+        </div>
+      </header>
+
+      <main class="content-scroll" id="contentScroll">
+        <!-- VIEW 1: OVERVIEW -->
+        <section class="view" id="view-overview">
+          <div class="page-head">
+            <div>
+              <h1>服务端总览</h1>
+              <p class="page-sub" id="ovSubtitle">正在加载运行状态…</p>
+            </div>
+            <div class="page-actions">
+              <button type="button" class="btn btn-ghost" id="ovRelayBtn">立即中转</button>
+              <button type="button" class="btn btn-ghost" id="ovPruneBtn">执行保留清理</button>
+            </div>
+          </div>
+
+          <div class="alert-banner hidden" id="ovAlertBanner" role="status"></div>
+
+          <div class="kpi-grid">
+            <button type="button" class="kpi-card" data-jump="segments">
+              <div class="kpi-label">已接入设备</div>
+              <div class="kpi-value" id="kpiDevices">—</div>
+              <div class="kpi-sub" id="kpiDevicesSub">—</div>
+            </button>
+            <button type="button" class="kpi-card" data-jump="segments">
+              <div class="kpi-label">密文分段 (SLG1)</div>
+              <div class="kpi-value" id="kpiSegments">—</div>
+              <div class="kpi-sub" id="kpiSegmentsSub">—</div>
+            </button>
+            <button type="button" class="kpi-card" data-jump="timeline">
+              <div class="kpi-label">已同步 OCR 帧</div>
+              <div class="kpi-value" id="kpiFrames">—</div>
+              <div class="kpi-sub" id="kpiFramesSub">—</div>
+            </button>
+            <button type="button" class="kpi-card" data-jump="ocr">
+              <div class="kpi-label">云端 OCR 任务</div>
+              <div class="kpi-value" id="kpiOCR">—</div>
+              <div class="kpi-sub" id="kpiOCRSub">—</div>
+            </button>
+          </div>
+
+          <div class="two-col">
+            <!-- Storage & Retention -->
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>磁盘配额与保留策略</h2>
+                  <div class="card-sub mono" id="ovDataDir">—</div>
+                </div>
+                <span class="pill" id="ovDiskPct">—</span>
+              </div>
+
+              <div class="progress-block">
+                <div class="progress-labels">
+                  <strong id="ovDiskUsed">—</strong>
+                  <span class="muted" id="ovDiskCap">上限 —</span>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill" id="ovDiskBar" style="width:0%"></div>
+                </div>
+              </div>
+
+              <div class="kv-grid">
+                <div class="kv-item">
+                  <span>保留周期</span>
+                  <strong id="ovRetentionDays">—</strong>
+                </div>
+                <div class="kv-item">
+                  <span>自动清理间隔</span>
+                  <strong id="ovPruneInterval">—</strong>
+                </div>
+                <div class="kv-item">
+                  <span>活跃上传会话</span>
+                  <strong id="ovOpenUploads">—</strong>
+                </div>
+                <div class="kv-item">
+                  <span>会话过期 TTL</span>
+                  <strong id="ovUploadTTL">—</strong>
+                </div>
+              </div>
+
+              <div class="action-result hidden" id="ovPruneResult"></div>
+            </div>
+
+            <!-- Relay Pipeline -->
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>密文中转管道</h2>
+                  <div class="card-sub" id="ovRelayTarget">—</div>
+                </div>
+                <span class="badge badge-info" id="ovRelayModeBadge">—</span>
+              </div>
+
+              <div class="pipeline-bar" id="ovPipelineBar" title="分段中转状态分布">
+                <div class="pipe-seg pipe-relayed" id="pipeRelayed" style="width:0%"></div>
+                <div class="pipe-seg pipe-staged" id="pipeStaged" style="width:0%"></div>
+                <div class="pipe-seg pipe-failed" id="pipeFailed" style="width:0%"></div>
+                <div class="pipe-seg pipe-paused" id="pipePaused" style="width:0%"></div>
+              </div>
+
+              <div class="pipeline-legend">
+                <div class="pipe-stat"><span class="dot dot-ok"></span><span>已中转</span><strong id="statRelayed">0</strong></div>
+                <div class="pipe-stat"><span class="dot dot-info"></span><span>待中转</span><strong id="statStaged">0</strong></div>
+                <div class="pipe-stat"><span class="dot dot-danger"></span><span>失败重试中</span><strong id="statFailed">0</strong></div>
+                <div class="pipe-stat"><span class="dot dot-warn"></span><span>鉴权暂停</span><strong id="statPaused">0</strong></div>
+              </div>
+
+              <div class="card-actions">
+                <button type="button" class="btn btn-primary btn-sm" id="ovRunRelayBtn">处理待发队列</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="ovRetryAuthBtn">重试鉴权暂停</button>
+              </div>
+              <div class="action-result hidden" id="ovRelayResult"></div>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <!-- Device Fleet -->
+            <div class="card">
+              <div class="card-head">
+                <h2>已注册设备</h2>
+                <button type="button" class="btn-link" data-jump="segments">查看全部 →</button>
+              </div>
+              <div class="list-stack" id="ovDeviceList"></div>
+            </div>
+
+            <!-- Recent Segments -->
+            <div class="card">
+              <div class="card-head">
+                <h2>最近接收的密文分段</h2>
+                <button type="button" class="btn-link" data-jump="segments">管理分段 →</button>
+              </div>
+              <div class="list-stack" id="ovRecentSegments"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: TIMELINE & SEARCH -->
+        <section class="view hidden" id="view-timeline">
+          <div class="page-head">
+            <div>
+              <h1>跨设备回溯与搜索</h1>
+              <p class="page-sub" id="tlSubtitle">浏览已同步的活动时间线、检索历史屏幕文字或定位精确时刻</p>
+            </div>
+            <div class="page-actions">
+              <div class="seg-tabs" id="tlModeTabs" role="tablist">
+                <button type="button" class="seg-tab active" data-tl-mode="day">按天时间轴</button>
+                <button type="button" class="seg-tab" data-tl-mode="search">全文搜索</button>
+                <button type="button" class="seg-tab" data-tl-mode="moment">按时刻定位</button>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" id="exportMdBtn" title="复制或导出当日活动 Markdown 日报">导出日报</button>
+            </div>
+          </div>
+
+          <!-- Privacy / Empty index callout when server has 0 frames -->
+          <div class="callout hidden" id="tlPrivacyNotice">
+            <div class="callout-icon">🔒</div>
+            <div class="callout-body">
+              <strong>当前服务端尚未收到明文 OCR 索引（处于默认 E2EE 隐私模式）</strong>
+              <p>
+                出于隐私保护，客户端默认仅上传端到端加密的 <code>SLG1</code> 视频分段，不会同步 OCR 明文文本。如需在服务端浏览跨设备时间线、全文搜索或通过服务端 MCP 问答，请在客户端「设置 → 高级」开启 <strong>同步文字索引到服务端</strong>，或使用 <code>./scripts/start.sh --mode server --sync-index</code> 启动。
+              </p>
+              <div class="callout-actions">
+                <button type="button" class="btn btn-ghost btn-sm" data-jump="segments">查看已中转的密文分段</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-jump="integrations">查看客户端接入指南</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-view A: Day Timeline -->
+          <div id="tlDayWrap">
+            <div class="card tl-bar-card">
+              <div class="tl-controls">
+                <div class="date-nav">
+                  <button type="button" class="icon-btn" id="prevDayBtn" title="前一天">‹</button>
+                  <input type="date" id="datePicker" class="input-ctrl mono" />
+                  <button type="button" class="icon-btn" id="nextDayBtn" title="后一天">›</button>
+                  <div class="date-chips" id="dateChips"></div>
+                </div>
+                <div class="tl-day-summary muted" id="tlDaySummary">—</div>
+              </div>
+
+              <!-- Visual 24h / span timeline track -->
+              <div class="visual-track-wrap">
+                <div class="visual-track" id="visualTrack"></div>
+                <div class="visual-track-axis">
+                  <span id="trackStartLbl">--:--</span>
+                  <span id="trackMidLbl">--:--</span>
+                  <span id="trackEndLbl">--:--</span>
+                </div>
+              </div>
+
+              <!-- App duration breakdown -->
+              <div class="app-breakdown" id="appBreakdown"></div>
+            </div>
+
+            <div class="split-workspace">
+              <div class="card split-list-card">
+                <div class="card-head">
+                  <h2 id="tlListTitle">活动块</h2>
+                  <div class="inline-filters">
+                    <span class="muted" id="tlActiveAppFilter"></span>
+                    <button type="button" class="btn-link hidden" id="tlClearAppFilterBtn">清除应用筛选</button>
+                  </div>
+                </div>
+                <div class="scroll-list" id="tlBlockList"></div>
+              </div>
+
+              <div class="card split-detail-card">
+                <div class="card-head">
+                  <h2 id="tlDetailTitle">详情与帧级 OCR</h2>
+                  <div class="card-head-actions">
+                    <button type="button" class="btn btn-ghost btn-sm hidden" id="tlCopyOcrBtn">复制 OCR</button>
+                  </div>
+                </div>
+                <div class="detail-scroll" id="tlDetailBody">
+                  <div class="empty-state">点击左侧任意时间块或顶部时间条查看活动摘要、关联分段与逐帧 OCR 原文。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-view B: Full-text Search -->
+          <div id="tlSearchWrap" class="hidden">
+            <form class="card search-filter-card" id="advSearchForm">
+              <div class="filter-row">
+                <input type="search" id="advSearchQuery" class="input-ctrl flex-2" placeholder="输入中文、英文或代码关键词…" />
+                <input type="text" id="advSearchApp" class="input-ctrl flex-1" placeholder="限定应用名（可选）" />
+                <input type="datetime-local" id="advSearchStart" class="input-ctrl" title="开始时间" />
+                <input type="datetime-local" id="advSearchEnd" class="input-ctrl" title="结束时间" />
+                <select id="advSearchLimit" class="select-ctrl">
+                  <option value="30">30 条</option>
+                  <option value="50" selected>50 条</option>
+                  <option value="100">100 条</option>
+                </select>
+                <button type="submit" class="btn btn-primary btn-sm">搜索</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="advSearchResetBtn">重置</button>
+              </div>
+            </form>
+
+            <div class="split-workspace">
+              <div class="card split-list-card">
+                <div class="card-head">
+                  <h2 id="searchListTitle">搜索结果</h2>
+                  <span class="muted" id="searchListMeta">—</span>
+                </div>
+                <div class="scroll-list" id="searchResultList">
+                  <div class="empty-state">输入关键词开始跨设备全文检索。</div>
+                </div>
+              </div>
+              <div class="card split-detail-card">
+                <div class="card-head">
+                  <h2>命中帧详情</h2>
+                  <div class="card-head-actions">
+                    <button type="button" class="btn btn-ghost btn-sm hidden" id="searchJumpDayBtn">查看当日时间轴</button>
+                    <button type="button" class="btn btn-ghost btn-sm hidden" id="searchCopyOcrBtn">复制 OCR</button>
+                  </div>
+                </div>
+                <div class="detail-scroll" id="searchDetailBody">
+                  <div class="empty-state">点击左侧命中项查看完整 OCR 文本与上下文。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-view C: Moment Lookup -->
+          <div id="tlMomentWrap" class="hidden">
+            <form class="card search-filter-card" id="momentForm">
+              <div class="filter-row">
+                <label class="inline-field">
+                  <span>目标时刻</span>
+                  <input type="datetime-local" id="momentTimeInput" class="input-ctrl" step="1" required />
+                </label>
+                <label class="inline-field">
+                  <span>容差窗口</span>
+                  <select id="momentWindowSelect" class="select-ctrl">
+                    <option value="30">±30 秒</option>
+                    <option value="60" selected>±1 分钟</option>
+                    <option value="300">±5 分钟</option>
+                    <option value="900">±15 分钟</option>
+                    <option value="3600">±1 小时</option>
+                  </select>
+                </label>
+                <button type="submit" class="btn btn-primary btn-sm">查询该时刻</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="momentNowBtn">设为当前时间</button>
+              </div>
+            </form>
+            <div class="card" id="momentResultCard">
+              <div class="empty-state">选择任意时刻，服务端将定位最接近的同步帧并展示当时的应用、窗口与 OCR 内容。</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: DEVICES & SEGMENTS -->
+        <section class="view hidden" id="view-segments">
+          <div class="page-head">
+            <div>
+              <h1>设备与密文分段</h1>
+              <p class="page-sub">管理多设备注册状态、端到端加密分段（SLG1）中转队列与断点续传会话</p>
+            </div>
+            <div class="page-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="segRelayNowBtn">立即中转</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="segRetryAuthBtn">重试鉴权暂停</button>
+            </div>
+          </div>
+
+          <div class="device-cards-grid" id="segDeviceCards"></div>
+
+          <div class="card">
+            <div class="table-toolbar">
+              <div class="seg-tabs" id="segStateTabs">
+                <button type="button" class="seg-tab active" data-seg-state="">全部</button>
+                <button type="button" class="seg-tab" data-seg-state="relayed">已中转</button>
+                <button type="button" class="seg-tab" data-seg-state="staged">待中转</button>
+                <button type="button" class="seg-tab" data-seg-state="relay_failed">失败</button>
+                <button type="button" class="seg-tab" data-seg-state="auth_paused">鉴权暂停</button>
+              </div>
+              <div class="toolbar-right">
+                <input type="search" id="segFilterInput" class="input-ctrl input-sm" placeholder="筛选分段 ID / 远端路径 / 编码…" />
+                <span class="muted" id="segCountLabel">0 条</span>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>时间段</th>
+                    <th>设备</th>
+                    <th>编码 / 规格</th>
+                    <th>密文体积</th>
+                    <th>加密模式</th>
+                    <th>状态</th>
+                    <th class="th-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="segTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Open / Recent Resumable Uploads -->
+          <div class="card">
+            <div class="card-head">
+              <h2>分片断点续传会话</h2>
+              <span class="muted" id="uploadsCountLabel">—</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Upload ID</th>
+                    <th>分段 ID</th>
+                    <th>设备</th>
+                    <th>分片进度</th>
+                    <th>状态</th>
+                    <th>过期时间</th>
+                  </tr>
+                </thead>
+                <tbody id="uploadsTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: CLOUD OCR -->
+        <section class="view hidden" id="view-ocr">
+          <div class="page-head">
+            <div>
+              <h1>云端 OCR 队列与测试台</h1>
+              <p class="page-sub">监控服务端可选云端 OCR 引擎、任务历史并在线提交测试图片验证识别效果</p>
+            </div>
+            <div class="page-actions">
+              <span class="badge" id="ocrEngineBadge">engine: —</span>
+            </div>
+          </div>
+
+          <div class="kpi-grid kpi-grid-4">
+            <div class="kpi-card kpi-static">
+              <div class="kpi-label">当前引擎</div>
+              <div class="kpi-value kpi-value-sm mono" id="ocrKpiEngine">—</div>
+              <div class="kpi-sub" id="ocrKpiWorkers">—</div>
+            </div>
+            <div class="kpi-card kpi-static">
+              <div class="kpi-label">队列待处理</div>
+              <div class="kpi-value" id="ocrKpiQueued">0</div>
+              <div class="kpi-sub" id="ocrKpiQueueCap">—</div>
+            </div>
+            <div class="kpi-card kpi-static">
+              <div class="kpi-label">已完成任务</div>
+              <div class="kpi-value" id="ocrKpiDone">0</div>
+              <div class="kpi-sub" id="ocrKpiAvgLatency">平均耗时 —</div>
+            </div>
+            <div class="kpi-card kpi-static">
+              <div class="kpi-label">临时图片留存</div>
+              <div class="kpi-value kpi-value-sm" id="ocrKpiRetention">—</div>
+              <div class="kpi-sub">0h 表示识别完立即删除</div>
+            </div>
+          </div>
+
+          <div class="two-col ocr-grid">
+            <!-- OCR Test Sandbox -->
+            <div class="card">
+              <div class="card-head">
+                <h2>在线 OCR 测试</h2>
+                <span class="muted">提交单帧至 POST /v1/ocr/jobs</span>
+              </div>
+
+              <div class="callout callout-compact hidden" id="ocrDisabledCallout">
+                <div class="callout-icon">ℹ️</div>
+                <div class="callout-body">
+                  <strong>服务端云端 OCR 当前未启用（<code>disabled</code>）</strong>
+                  <p>客户端默认在本地完成 OCR。如需启用服务端云端 OCR，可通过环境变量配置外部 HTTP 推理服务或 CLI 命令后重启服务端：</p>
+                  <pre class="code-mini">SCREENLOG_OCR_ENGINE=external SCREENLOG_OCR_EXTERNAL_URL=http://127.0.0.1:9000/ocr</pre>
+                </div>
+              </div>
+
+              <form id="ocrTestForm" class="stack-md">
+                <label class="dropzone" id="ocrDropzone">
+                  <input type="file" id="ocrFileInput" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                  <img id="ocrPreviewImg" class="ocr-preview hidden" alt="待识别图片预览" />
+                  <div id="ocrDropPrompt">
+                    <div class="drop-title">点击选择或拖拽 PNG / JPEG / WebP 图片</div>
+                    <div class="drop-sub">单图上限 24 MiB · 识别后按服务端保留策略自动清理</div>
+                  </div>
+                </label>
+
+                <div class="form-row-2">
+                  <label class="field-group">
+                    <span class="field-label">语言提示（逗号分隔，可选）</span>
+                    <input type="text" id="ocrLangInput" class="input-ctrl" value="zh-Hans, en-US" />
+                  </label>
+                  <label class="field-group">
+                    <span class="field-label">标记设备 ID</span>
+                    <input type="text" id="ocrDeviceInput" class="input-ctrl" value="webui-test" />
+                  </label>
+                </div>
+
+                <label class="checkbox-row">
+                  <input type="checkbox" id="ocrSkipIndexCheck" checked />
+                  <span>仅返回识别结果，不写入时间轴搜索索引（<code>skip_index: true</code>）</span>
+                </label>
+
+                <div class="card-actions">
+                  <button type="submit" class="btn btn-primary btn-sm" id="ocrSubmitBtn">提交识别</button>
+                  <button type="button" class="btn btn-ghost btn-sm hidden" id="ocrClearFileBtn">清除图片</button>
+                </div>
+              </form>
+
+              <div class="ocr-live-result hidden" id="ocrLiveResult"></div>
+            </div>
+
+            <!-- OCR Jobs Table & Inspector -->
+            <div class="card">
+              <div class="card-head">
+                <h2>最近 OCR 任务</h2>
+                <div class="seg-tabs seg-tabs-sm" id="ocrStatusTabs">
+                  <button type="button" class="seg-tab active" data-ocr-status="">全部</button>
+                  <button type="button" class="seg-tab" data-ocr-status="done">完成</button>
+                  <button type="button" class="seg-tab" data-ocr-status="queued">队列</button>
+                  <button type="button" class="seg-tab" data-ocr-status="failed">失败</button>
+                </div>
+              </div>
+              <div class="scroll-list ocr-job-list" id="ocrJobList"></div>
+              <div class="ocr-job-detail hidden" id="ocrJobDetail"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: INTEGRATIONS & MCP -->
+        <section class="view hidden" id="view-integrations">
+          <div class="page-head">
+            <div>
+              <h1>接入指南与 MCP 调试台</h1>
+              <p class="page-sub">连接 ScreenLog 客户端、将服务端 MCP 接入 AI 助手，并在浏览器内直接测试工具返回</p>
+            </div>
+            <div class="page-actions">
+              <label class="checkbox-row checkbox-pill">
+                <input type="checkbox" id="revealTokenCheck" />
+                <span>在配置片段中填入当前令牌</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Interactive MCP Playground -->
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>MCP Streamable HTTP 在线调试台</h2>
+                <div class="card-sub mono" id="mcpEndpointUrl">POST /mcp</div>
+              </div>
+              <div class="card-head-actions">
+                <span class="badge" id="mcpConnBadge">未连接</span>
+                <button type="button" class="btn btn-primary btn-sm" id="mcpConnectBtn">握手并列出工具</button>
+              </div>
+            </div>
+
+            <div class="mcp-grid">
+              <div class="mcp-controls">
+                <label class="field-group">
+                  <span class="field-label">选择 MCP 工具</span>
+                  <select id="mcpToolSelect" class="select-ctrl">
+                    <option value="screenlog_status">screenlog_status — 服务端状态与统计</option>
+                    <option value="screenlog_devices">screenlog_devices — 已注册设备列表</option>
+                    <option value="screenlog_daily_timeline">screenlog_daily_timeline — 按天活动时间线</option>
+                    <option value="screenlog_search">screenlog_search — 跨设备全文检索</option>
+                    <option value="screenlog_get_moment">screenlog_get_moment — 精确时刻查询</option>
+                  </select>
+                </label>
+
+                <div id="mcpDynamicFields" class="stack-sm"></div>
+
+                <div class="card-actions">
+                  <button type="button" class="btn btn-primary btn-sm" id="mcpCallBtn">执行 tools/call</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="mcpCopyResBtn">复制返回结果</button>
+                </div>
+              </div>
+
+              <div class="mcp-output">
+                <div class="mcp-output-head">
+                  <span>返回结果</span>
+                  <span class="mono muted" id="mcpLatencyLbl">—</span>
+                </div>
+                <pre class="code-box" id="mcpOutputPre">点击「握手并列出工具」或直接「执行 tools/call」以实时测试 /mcp 端点。</pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- Ready-to-copy Snippets -->
+          <div class="two-col">
+            <div class="card">
+              <div class="card-head">
+                <h2>AI 助手 MCP 配置（Cursor / MCP 客户端）</h2>
+                <button type="button" class="btn btn-ghost btn-sm" data-copy-target="snippetMcpJson">复制</button>
+              </div>
+              <pre class="code-box" id="snippetMcpJson"></pre>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>ScreenLog 客户端接入配置</h2>
+                <button type="button" class="btn btn-ghost btn-sm" data-copy-target="snippetClientCfg">复制</button>
+              </div>
+              <pre class="code-box" id="snippetClientCfg"></pre>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="card">
+              <div class="card-head">
+                <h2>终端快速探测（curl）</h2>
+                <button type="button" class="btn btn-ghost btn-sm" data-copy-target="snippetCurl">复制</button>
+              </div>
+              <pre class="code-box" id="snippetCurl"></pre>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>服务端运行参数与隐私边界</h2>
+                <span class="badge badge-ok">零明文视频</span>
+              </div>
+              <div class="kv-grid" id="runtimeInfoGrid"></div>
+              <p class="privacy-foot">
+                所有视频分段均在客户端使用 <code>SLG1</code>（AES-256-GCM + HKDF-SHA256）加密后上传，服务端不持有主密钥、无法解密画面。文本搜索与时间线仅处理客户端显式开启 <code>server_sync_index</code> 后同步的 OCR 文本。
+              </p>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Segment Detail Drawer -->
+  <div class="drawer-backdrop hidden" id="drawerBackdrop"></div>
+  <aside class="drawer hidden" id="detailDrawer" aria-label="分段详情">
+    <div class="drawer-head">
+      <div>
+        <h2 id="drawerTitle">分段详情</h2>
+        <div class="mono muted" id="drawerSub">—</div>
+      </div>
+      <button type="button" class="icon-btn" id="closeDrawerBtn" aria-label="关闭抽屉">✕</button>
+    </div>
+    <div class="drawer-body" id="drawerBody"></div>
+    <div class="drawer-foot" id="drawerFoot"></div>
+  </aside>
+
+  <!-- Confirm Modal -->
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <h3 id="modalTitle">确认操作</h3>
+      <p id="modalMessage"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="modalCancelBtn">取消</button>
+        <button type="button" class="btn btn-danger" id="modalConfirmBtn">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
   <script src="/app.js"></script>
 </body>

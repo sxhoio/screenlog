@@ -209,6 +209,24 @@ func Prune(ctx context.Context, db *sql.DB, pol RetentionPolicy) (PruneReport, e
 	return rep, nil
 }
 
+// DeleteSegment removes one segment's local ciphertext/manifest files, cascades its
+// synced frames and FTS entries, and marks the segment deleted.
+func DeleteSegment(ctx context.Context, db *sql.DB, segID string, now time.Time) (int64, bool, error) {
+	seg, err := GetSegment(ctx, db, segID)
+	if err != nil || seg == nil || seg.StorageState == "deleted" {
+		return 0, false, err
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	freed, err := deleteSegmentLocal(ctx, db, seg.SegmentID, seg.LocalPath, now.UnixMilli())
+	if err != nil {
+		return freed, true, err
+	}
+	_, _ = db.ExecContext(ctx, `DELETE FROM ocr_texts WHERE text_hash NOT IN (SELECT text_hash FROM frames WHERE text_hash <> '')`)
+	return freed, true, nil
+}
+
 func deleteSegmentLocal(ctx context.Context, db *sql.DB, segID, localPath string, nowMs int64) (int64, error) {
 	var freed int64
 	if localPath != "" {

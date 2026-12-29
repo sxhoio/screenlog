@@ -194,3 +194,83 @@ func TestStoreRetentionPrune(t *testing.T) {
 		t.Fatalf("expected new frame retained in FTS, got %d", len(hits))
 	}
 }
+
+func TestStoreListUploadsOCRJobsAndDeleteSegment(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := Open(ctx, filepath.Join(dir, "server.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	now := time.Date(2026, 12, 29, 14, 0, 0, 0, time.UTC)
+	_ = EnsureDevice(ctx, db, "dev-a", now)
+
+	// Upload session with 1 received part.
+	if err := CreateUploadSession(ctx, db, UploadSessionRow{
+		UploadID: "up-1", SegmentID: "seg-del", DeviceID: "dev-a",
+		ChunkSize: 1024, TotalParts: 2, Status: "open",
+		ExpiresAtMs: now.Add(time.Hour).UnixMilli(), CreatedAtMs: now.UnixMilli(), UpdatedAtMs: now.UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordUploadPart(ctx, db, UploadPartRow{
+		UploadID: "up-1", PartIndex: 0, SizeBytes: 1024, SHA256Hex: "abc", ETag: "e0", ReceivedAtMs: now.UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	uploads, err := ListUploadSessions(ctx, db, "dev-a", "open", 10)
+	if err != nil || len(uploads) != 1 || uploads[0].ReceivedParts != 1 || uploads[0].TotalParts != 2 {
+		t.Fatalf("unexpected uploads: %+v err=%v", uploads, err)
+	}
+
+	// OCR jobs listing & filtering.
+	_ = InsertOCRJob(ctx, db, OCRJobRow{
+		JobID: "ocr-1", FrameID: "f-1", DeviceID: "dev-a", Status: "done", Engine: "external",
+		FullText: "hello world", LatencyMS: 120, CreatedAtMs: now.UnixMilli(), UpdatedAtMs: now.UnixMilli(),
+	})
+	_ = InsertOCRJob(ctx, db, OCRJobRow{
+		JobID: "ocr-2", FrameID: "f-2", DeviceID: "dev-a", Status: "failed", Engine: "external",
+		Error: "timeout", CreatedAtMs: now.Add(time.Second).UnixMilli(), UpdatedAtMs: now.Add(time.Second).UnixMilli(),
+	})
+	allJobs, err := ListOCRJobs(ctx, db, "dev-a", "", 10)
+	if err != nil || len(allJobs) != 2 || allJobs[0].JobID != "ocr-2" {
+		t.Fatalf("unexpected all ocr jobs: %+v err=%v", allJobs, err)
+	}
+	doneJobs, err := ListOCRJobs(ctx, db, "dev-a", "done", 10)
+	if err != nil || len(doneJobs) != 1 || doneJobs[0].JobID != "ocr-1" {
+		t.Fatalf("unexpected done ocr jobs: %+v err=%v", doneJobs, err)
+	}
+
+	// Commit segment + frame, then DeleteSegment.
+	segPath := filepath.Join(dir, "seg-del.mp4.slg")
+	_ = os.WriteFile(segPath, make([]byte, 4096), 0o600)
+	if err := MarkUploadCommitted(ctx, db, "up-1", SegmentRow{
+		SegmentID: "seg-del", DeviceID: "dev-a", StartTSMs: now.UnixMilli(), EndTSMs: now.Add(time.Minute).UnixMilli(),
+		SHA256Cipher: "deadbeef", StorageState: "staged", LocalPath: segPath, CipherBytes: 4096,
+		CreatedAtMs: now.UnixMilli(), UpdatedAtMs: now.UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = UpsertFrames(ctx, db, "dev-a", []contracts.FrameRecord{
+		{FrameID: "f-seg-del", SegmentID: "seg-del", CapturedAt: now, AppName: "Notes", OCRText: "待删除分段文本"},
+	}, now)
+
+	freed, found, err := DeleteSegment(ctx, db, "seg-del", now)
+	if err != nil || !found || freed != 4096 {
+		t.Fatalf("DeleteSegment: freed=%d found=%v err=%v", freed, found, err)
+	}
+	if _, err := os.Stat(segPath); !os.IsNotExist(err) {
+		t.Fatal("expected segment file removed on DeleteSegment")
+	}
+	hits, _ := SearchFrames(ctx, db, SearchOptions{Query: "待删除分段文本"})
+	if len(hits) != 0 {
+		t.Fatalf("expected cascaded frame deletion, got %d", len(hits))
+	}
+	// Second delete is idempotent (not found).
+	_, foundAgain, err := DeleteSegment(ctx, db, "seg-del", now)
+	if err != nil || foundAgain {
+		t.Fatalf("expected second delete found=false, got found=%v err=%v", foundAgain, err)
+	}
+}

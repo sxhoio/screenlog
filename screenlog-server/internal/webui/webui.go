@@ -29,6 +29,7 @@ func NewHandler() http.Handler {
 			_, _ = w.Write(data)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-cache")
 		fileSrv.ServeHTTP(w, r)
 	})
 }
