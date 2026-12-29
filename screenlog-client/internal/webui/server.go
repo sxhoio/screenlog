@@ -186,9 +186,16 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	var stats index.Stats
 	var queueStats storage.QueueStats
+	var syncStatus storage.IndexSyncStatus
 	if s.db != nil {
 		stats, _ = index.GetStats(ctx, s.db)
 		queueStats, _ = storage.GetQueueStats(ctx, s.db, "")
+		syncStatus, _ = storage.GetIndexSyncStatus(ctx, s.db, cfg.ServerSyncIndex)
+	} else {
+		syncStatus = storage.IndexSyncStatus{Enabled: cfg.ServerSyncIndex, Status: "disabled"}
+		if cfg.ServerSyncIndex {
+			syncStatus.Status = "idle"
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -205,9 +212,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"ocr_mode":            cfg.OCRMode,
 		"ocr_enabled":         cfg.OCREnabled,
 		"storage_mode":        cfg.StorageMode,
+		"server_sync_index":   cfg.ServerSyncIndex,
 		"data_dir":            cfg.DataDir,
 		"index":               stats,
 		"upload_queue":        queueStats,
+		"index_sync":          syncStatus,
 	})
 }
 

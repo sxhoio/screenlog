@@ -49,6 +49,7 @@ func NewEngine(cfg config.Config) (Engine, error) {
 			ServerURL: cfg.ServerURL,
 			Token:     token,
 			DeviceID:  cfg.DeviceID,
+			SyncIndex: cfg.ServerSyncIndex,
 		})
 	case config.OCRLocalWindows:
 		return nil, fmt.Errorf("ocr_mode %q (Windows.Media.Ocr) is not implemented on this build", cfg.OCRMode)

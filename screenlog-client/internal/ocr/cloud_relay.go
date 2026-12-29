@@ -27,7 +27,8 @@ type CloudRelayConfig struct {
 	HTTPClient     *http.Client
 	PollInterval   time.Duration
 	MaxPollTime    time.Duration
-	RetentionHours int // default 0 (server deletes temporary image after OCR)
+	RetentionHours int  // default 0 (server deletes temporary image after OCR)
+	SyncIndex      bool // when false, server MUST NOT persist OCR text into frames/frames_fts
 }
 
 // CloudRelayEngine implements Engine against screenlog-server's /v1/ocr/jobs API.
@@ -94,6 +95,7 @@ func (c *CloudRelayEngine) RecognizeFrame(ctx context.Context, frameID string, c
 		ImageMIME:      "image/png",
 		ImageBase64:    base64.StdEncoding.EncodeToString(buf.Bytes()),
 		RetentionHours: c.cfg.RetentionHours,
+		SkipIndex:      !c.cfg.SyncIndex,
 	}
 	raw, err := json.Marshal(reqBody)
 	if err != nil {

@@ -66,7 +66,8 @@ CREATE TABLE IF NOT EXISTS frames (
     dup_of_frame_id TEXT NOT NULL DEFAULT '',
     repeat_count    INTEGER NOT NULL DEFAULT 1,
     ocr_latency_ms  INTEGER NOT NULL DEFAULT 0,
-    ocr_error       TEXT NOT NULL DEFAULT ''
+    ocr_error       TEXT NOT NULL DEFAULT '',
+    server_synced   INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_frames_ts ON frames(ts_ms);
@@ -82,10 +83,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS frames_fts USING fts5(
 );
 
 CREATE TABLE IF NOT EXISTS pause_events (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts_ms       INTEGER NOT NULL,
-    state       TEXT NOT NULL, -- paused|resumed
-    reason      TEXT NOT NULL DEFAULT ''
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts_ms         INTEGER NOT NULL,
+    state         TEXT NOT NULL, -- paused|resumed
+    reason        TEXT NOT NULL DEFAULT '',
+    server_synced INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_pause_ts ON pause_events(ts_ms);
@@ -107,12 +109,25 @@ CREATE TABLE IF NOT EXISTS upload_queue (
     updated_at_ms   INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS server_sync_state (
+    id              INTEGER PRIMARY KEY CHECK (id = 1),
+    status          TEXT NOT NULL DEFAULT 'idle', -- idle|syncing|backoff|auth_paused
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_retry_ms   INTEGER NOT NULL DEFAULT 0,
+    last_sync_at_ms INTEGER NOT NULL DEFAULT 0,
+    last_error      TEXT NOT NULL DEFAULT '',
+    last_http_code  INTEGER NOT NULL DEFAULT 0,
+    synced_frames   INTEGER NOT NULL DEFAULT 0,
+    synced_pauses   INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms   INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS schema_meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
 
-INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '3');
+INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '4');
 `
 
 // Open opens (or creates) the SQLite index database, applies SchemaSQL, and
@@ -174,6 +189,7 @@ func migrateSchema(ctx context.Context, db *sql.DB) error {
 		{"repeat_count", `ALTER TABLE frames ADD COLUMN repeat_count INTEGER NOT NULL DEFAULT 1`},
 		{"ocr_latency_ms", `ALTER TABLE frames ADD COLUMN ocr_latency_ms INTEGER NOT NULL DEFAULT 0`},
 		{"ocr_error", `ALTER TABLE frames ADD COLUMN ocr_error TEXT NOT NULL DEFAULT ''`},
+		{"server_synced", `ALTER TABLE frames ADD COLUMN server_synced INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, col := range additions {
 		if !existing[col.name] {
@@ -204,10 +220,21 @@ func migrateSchema(ctx context.Context, db *sql.DB) error {
 			}
 		}
 	}
+	peExisting, err := tableColumns(ctx, db, "pause_events")
+	if err != nil {
+		return err
+	}
+	if !peExisting["server_synced"] {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE pause_events ADD COLUMN server_synced INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("add column pause_events.server_synced: %w", err)
+		}
+	}
 	postIndexes := []string{
 		`CREATE INDEX IF NOT EXISTS idx_frames_text_hash ON frames(text_hash)`,
 		`CREATE INDEX IF NOT EXISTS idx_frames_dup_of ON frames(dup_of_frame_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_frames_ocr_status ON frames(ocr_status)`,
+		`CREATE INDEX IF NOT EXISTS idx_frames_server_synced ON frames(server_synced, ocr_status, ts_ms)`,
+		`CREATE INDEX IF NOT EXISTS idx_pause_server_synced ON pause_events(server_synced, id)`,
 		`CREATE INDEX IF NOT EXISTS idx_upload_queue_status_retry ON upload_queue(status, next_retry_ms)`,
 	}
 	for _, ddl := range postIndexes {
@@ -215,7 +242,7 @@ func migrateSchema(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("create index: %w", err)
 		}
 	}
-	_, err = db.ExecContext(ctx, `INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', '3')`)
+	_, err = db.ExecContext(ctx, `INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', '4')`)
 	return err
 }
 

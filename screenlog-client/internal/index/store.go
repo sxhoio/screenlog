@@ -245,7 +245,7 @@ func UpdateFrameOCR(ctx context.Context, db *sql.DB, upd OCRUpdate) (bool, error
 		UPDATE frames
 		SET ocr_engine = ?, ocr_lang = ?, ocr_text = '', ocr_tokens = '',
 		    ocr_status = ?, text_hash = ?, dup_of_frame_id = ?,
-		    ocr_latency_ms = ?, ocr_error = ?
+		    ocr_latency_ms = ?, ocr_error = ?, server_synced = 0
 		WHERE frame_id = ?
 	`, upd.Engine, upd.Lang, status, textHash, dupOf, upd.LatencyMS, upd.Error, upd.FrameID); err != nil {
 		return false, err

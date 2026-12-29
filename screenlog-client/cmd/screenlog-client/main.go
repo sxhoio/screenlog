@@ -78,6 +78,8 @@ func main() {
 		runStorageStatus(os.Args[2:])
 	case "upload-now":
 		runUploadNow(os.Args[2:])
+	case "sync-now":
+		runSyncNow(os.Args[2:])
 	case "gdrive-auth":
 		runGDriveAuth(os.Args[2:])
 	case "verify-segment":
@@ -291,6 +293,7 @@ func runApp(args []string) {
 		recAlive bool
 		trayCtrl tray.Controller
 		uploader *storage.Uploader
+		syncer   *storage.IndexSyncer
 	)
 
 	if shouldStartUploader(cfg) {
@@ -300,6 +303,15 @@ func runApp(args []string) {
 		} else {
 			uploader = up
 			log.Printf("storage uploader started: mode=%s", cfg.StorageMode)
+		}
+	}
+	if cfg.ServerSyncIndex && strings.TrimSpace(cfg.ServerURL) != "" {
+		sy, err := startIndexSyncer(ctx, cfg, db)
+		if err != nil {
+			log.Printf("WARNING: server index sync disabled (%v)", err)
+		} else {
+			syncer = sy
+			log.Printf("server index sync started: url=%s (plaintext OCR sync ENABLED)", cfg.ServerURL)
 		}
 	}
 
@@ -317,17 +329,22 @@ func runApp(args []string) {
 			log.Printf("WARNING: capture engine unavailable (%v); running UI-only mode", err)
 		} else {
 			var onSealed func(context.Context, index.SegmentRow)
-			if uploader != nil {
+			if uploader != nil || syncer != nil {
 				backendName := string(cfg.StorageMode)
 				if backendName == "" {
 					backendName = string(config.StorageLocal)
 				}
 				onSealed = func(sctx context.Context, seg index.SegmentRow) {
-					if err := storage.EnqueueSegment(sctx, db, backendName, seg.SegmentID); err != nil {
-						log.Printf("enqueue segment %s failed: %v", seg.SegmentID, err)
-						return
+					if uploader != nil {
+						if err := storage.EnqueueSegment(sctx, db, backendName, seg.SegmentID); err != nil {
+							log.Printf("enqueue segment %s failed: %v", seg.SegmentID, err)
+						} else {
+							uploader.Wake()
+						}
 					}
-					uploader.Wake()
+					if syncer != nil {
+						syncer.Wake()
+					}
 				}
 			}
 			r, err := recorder.New(recorder.Options{
@@ -600,28 +617,49 @@ func runRecord(args []string) {
 	}
 
 	var onSealed func(context.Context, index.SegmentRow)
-	if shouldStartUploader(cfg) {
+	var recSyncer *storage.IndexSyncer
+	if shouldStartUploader(cfg) || (cfg.ServerSyncIndex && strings.TrimSpace(cfg.ServerURL) != "") {
 		upDB, dbErr := index.Open(ctx, cfg.DBPath())
 		if dbErr != nil {
-			log.Printf("WARNING: cannot open DB for storage uploader: %v", dbErr)
+			log.Printf("WARNING: cannot open DB for uploader/index-sync: %v", dbErr)
 		} else {
 			defer upDB.Close()
-			up, upErr := startUploader(ctx, cfg, upDB, masterKey)
-			if upErr != nil {
-				log.Printf("WARNING: storage uploader disabled (%v)", upErr)
-			} else {
+			var up *storage.Uploader
+			if shouldStartUploader(cfg) {
+				u, upErr := startUploader(ctx, cfg, upDB, masterKey)
+				if upErr != nil {
+					log.Printf("WARNING: storage uploader disabled (%v)", upErr)
+				} else {
+					up = u
+					log.Printf("storage uploader enabled: mode=%s", cfg.StorageMode)
+				}
+			}
+			if cfg.ServerSyncIndex && strings.TrimSpace(cfg.ServerURL) != "" {
+				sy, syErr := startIndexSyncer(ctx, cfg, upDB)
+				if syErr != nil {
+					log.Printf("WARNING: server index sync disabled (%v)", syErr)
+				} else {
+					recSyncer = sy
+					log.Printf("server index sync enabled: url=%s (plaintext OCR sync ENABLED)", cfg.ServerURL)
+				}
+			}
+			if up != nil || recSyncer != nil {
 				backendName := string(cfg.StorageMode)
 				if backendName == "" {
 					backendName = string(config.StorageLocal)
 				}
 				onSealed = func(sctx context.Context, seg index.SegmentRow) {
-					if err := storage.EnqueueSegment(sctx, upDB, backendName, seg.SegmentID); err != nil {
-						log.Printf("enqueue segment %s failed: %v", seg.SegmentID, err)
-						return
+					if up != nil {
+						if err := storage.EnqueueSegment(sctx, upDB, backendName, seg.SegmentID); err != nil {
+							log.Printf("enqueue segment %s failed: %v", seg.SegmentID, err)
+						} else {
+							up.Wake()
+						}
 					}
-					up.Wake()
+					if recSyncer != nil {
+						recSyncer.Wake()
+					}
 				}
-				log.Printf("storage uploader enabled: mode=%s", backendName)
 			}
 		}
 	}
@@ -1016,6 +1054,86 @@ func shouldStartUploader(cfg config.Config) bool {
 	}
 }
 
+func startIndexSyncer(ctx context.Context, cfg config.Config, db *sql.DB) (*storage.IndexSyncer, error) {
+	tokenEnv := strings.TrimSpace(cfg.ServerTokenEnv)
+	if tokenEnv == "" {
+		tokenEnv = "SCREENLOG_SERVER_TOKEN"
+	}
+	sy, err := storage.NewIndexSyncer(storage.IndexSyncerOptions{
+		DB:        db,
+		ServerURL: cfg.ServerURL,
+		Token:     os.Getenv(tokenEnv),
+		DeviceID:  cfg.DeviceID,
+		MaxDelay:  cfg.UploadRetryMax,
+		OnAuthPaused: func(authErr error) {
+			log.Printf("WARNING: server index sync paused until token is fixed: %v", authErr)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		if err := sy.Run(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("server index sync stopped: %v", err)
+		}
+	}()
+	return sy, nil
+}
+
+func runSyncNow(args []string) {
+	fs := flag.NewFlagSet("sync-now", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "path to config.json")
+	dataDir := fs.String("data-dir", "", "override data directory")
+	retryAuth := fs.Bool("retry-auth", false, "clear auth_paused state before syncing")
+	_ = fs.Parse(args)
+
+	cfg, err := loadConfigWithFlags(*cfgPath, *dataDir)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+	if !cfg.ServerSyncIndex {
+		log.Fatalf("server_sync_index is false in config; enable it explicitly to upload plaintext OCR metadata to %s", cfg.ServerURL)
+	}
+	tokenEnv := strings.TrimSpace(cfg.ServerTokenEnv)
+	if tokenEnv == "" {
+		tokenEnv = "SCREENLOG_SERVER_TOKEN"
+	}
+	db, err := index.Open(context.Background(), cfg.DBPath())
+	if err != nil {
+		log.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	sy, err := storage.NewIndexSyncer(storage.IndexSyncerOptions{
+		DB:        db,
+		ServerURL: cfg.ServerURL,
+		Token:     os.Getenv(tokenEnv),
+		DeviceID:  cfg.DeviceID,
+		MaxDelay:  cfg.UploadRetryMax,
+	})
+	if err != nil {
+		log.Fatalf("init index syncer: %v", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if *retryAuth {
+		_ = sy.ResetAuthPaused(ctx)
+	}
+	_ = sy.NotifyNetworkRecovered(ctx)
+	nf, np, syncErr := sy.SyncPending(ctx)
+	st, _ := storage.GetIndexSyncStatus(ctx, db, true)
+	out := map[string]any{
+		"synced_frames": nf,
+		"synced_pauses": np,
+		"status":        st,
+	}
+	if syncErr != nil {
+		out["error"] = syncErr.Error()
+		printJSON(out)
+		os.Exit(1)
+	}
+	printJSON(out)
+}
+
 func startUploader(ctx context.Context, cfg config.Config, db *sql.DB, masterKey []byte) (*storage.Uploader, error) {
 	backend, err := storage.BuildBackendFromConfig(cfg)
 	if err != nil {
@@ -1084,6 +1202,9 @@ func runStorageStatus(args []string) {
 			}
 			if items, err := storage.ListQueueItems(context.Background(), db, 10); err == nil {
 				out["recent_items"] = items
+			}
+			if sySt, err := storage.GetIndexSyncStatus(context.Background(), db, cfg.ServerSyncIndex); err == nil {
+				out["index_sync"] = sySt
 			}
 		}
 	}
@@ -1320,5 +1441,5 @@ func runVerifySegment(args []string) {
 }
 
 func printUsage() {
-	fmt.Println("Usage: screenlog-client <run|serve|version|config|check-permission|record|status|storage-status|upload-now|gdrive-auth|verify-segment|ocr|search|timeline|prune|recover|mcp-stdio|mcp-http|serve-stub>")
+	fmt.Println("Usage: screenlog-client <run|serve|version|config|check-permission|record|status|storage-status|upload-now|sync-now|gdrive-auth|verify-segment|ocr|search|timeline|prune|recover|mcp-stdio|mcp-http|serve-stub>")
 }

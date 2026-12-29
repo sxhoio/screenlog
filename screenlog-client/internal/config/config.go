@@ -66,7 +66,7 @@ type Config struct {
 	KeyID             string      `json:"key_id,omitempty"`
 	ServerURL           string      `json:"server_url,omitempty"`
 	ServerTokenEnv      string      `json:"server_token_env,omitempty"`
-	ServerSyncIndex     bool        `json:"server_sync_index,omitempty"`
+	ServerSyncIndex     bool        `json:"server_sync_index"` // default false: plaintext OCR stays local unless explicitly enabled
 	ServerPartSizeBytes int64       `json:"server_part_size_bytes,omitempty"`
 	MCPHTTPAddr         string      `json:"mcp_http_addr"` // Must stay 127.0.0.1 loopback.
 	WebUIAddr         string      `json:"webui_addr"`    // Must stay 127.0.0.1 loopback.

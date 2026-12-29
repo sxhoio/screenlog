@@ -314,8 +314,8 @@
           </div>
           <div class="field-row">
             <div>
-              <div class="field-label">同步 OCR 索引到自建服务端</div>
-              <div class="field-help">开启后服务端 Web 时间轴与服务端 MCP 可跨设备搜索（视频分段仍全程客户端 E2EE 加密；令牌仅从环境变量读取）</div>
+              <div class="field-label">同步文字索引到服务端（默认关）</div>
+              <div class="field-help">开启后会将 OCR 识别出的<strong>明文</strong>、应用名、窗口标题和暂停事件上传到你的自建服务端，供服务端 Web 时间轴、搜索和 MCP 使用；视频分段仍全程客户端 E2EE 加密。客户端本地过期清理不会删除服务端已有数据（服务端独立按自身策略保留）。令牌仅从环境变量读取。</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="setServerSyncIndex" />

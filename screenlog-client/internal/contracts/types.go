@@ -43,6 +43,7 @@ type SegmentManifest struct {
 type FrameRecord struct {
 	FrameID     string    `json:"frame_id"`
 	SegmentID   string    `json:"segment_id"`
+	DeviceID    string    `json:"device_id,omitempty"`
 	FrameIndex  int       `json:"frame_index"`
 	CapturedAt  time.Time `json:"captured_at"`
 	AppName     string    `json:"app_name"`
@@ -52,6 +53,27 @@ type FrameRecord struct {
 	OCREngine   string    `json:"ocr_engine"`
 	OCRLang     string    `json:"ocr_lang,omitempty"`
 	OCRText     string    `json:"ocr_text"`
+}
+
+// PauseEventRecord represents a pause/resume audit event synced to the server.
+type PauseEventRecord struct {
+	DeviceID   string    `json:"device_id"`
+	OccurredAt time.Time `json:"occurred_at"`
+	State      string    `json:"state"` // "paused" | "resumed"
+	Reason     string    `json:"reason"`
+}
+
+// FrameSyncRequest uploads pre-OCR'd frame metadata/text and pause events to POST /v1/index/frames.
+type FrameSyncRequest struct {
+	DeviceID    string             `json:"device_id"`
+	Frames      []FrameRecord      `json:"frames,omitempty"`
+	PauseEvents []PauseEventRecord `json:"pause_events,omitempty"`
+}
+
+// FrameSyncResponse reports accepted sync counts from POST /v1/index/frames.
+type FrameSyncResponse struct {
+	AcceptedFrames int `json:"accepted_frames"`
+	AcceptedPauses int `json:"accepted_pauses"`
 }
 
 // TimelineBlock represents a merged contiguous activity interval for MCP/UI output.
@@ -95,6 +117,7 @@ type OCRJobRequest struct {
 	ImageMIME      string    `json:"image_mime"`
 	ImageBase64    string    `json:"image_base64"`
 	RetentionHours int       `json:"retention_hours,omitempty"`
+	SkipIndex      bool      `json:"skip_index,omitempty"`
 }
 
 // OCRBlock represents a recognized text line with normalized bounding box [0..1].

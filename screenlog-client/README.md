@@ -6,7 +6,7 @@ See `../docs/ARCHITECTURE.md` for full design, benchmark data, API contracts, an
 
 ## Layout
 
-- `cmd/screenlog-client/` — CLI entrypoint (`run`, `serve`, `version`, `config`, `check-permission`, `record`, `status`, `storage-status`, `upload-now`, `gdrive-auth`, `verify-segment`, `ocr`, `search`, `timeline`, `prune`, `recover`, `mcp-stdio`, `mcp-http`, `serve-stub`)
+- `cmd/screenlog-client/` — CLI entrypoint (`run`, `serve`, `version`, `config`, `check-permission`, `record`, `status`, `storage-status`, `upload-now`, `sync-now`, `gdrive-auth`, `verify-segment`, `ocr`, `search`, `timeline`, `prune`, `recover`, `mcp-stdio`, `mcp-http`, `serve-stub`)
 - `internal/config/` — runtime configuration loading/validation & defaults (30-day retention, 20 GiB cap, 2 GiB free-space floor, excluded apps/bundle IDs, OCR queue settings, configurable Google Drive client ID)
 - `internal/contracts/` — client-server wire contracts (`v1`)
 - `internal/capture/` — capture interface, `dHash64` deduplicator, excluded-app filter, multi-reason pause state machine, and macOS Swift helper supervisor
@@ -147,6 +147,14 @@ curl -s -X POST http://127.0.0.1:47890/mcp \
 ```sh
 screenlog-client storage-status --check
 screenlog-client upload-now [--retry-failed] [--retry-auth]
+screenlog-client sync-now [--retry-auth]
 screenlog-client gdrive-auth
 screenlog-client verify-segment --id <segment_id> [--remote]
 ```
+
+## Optional Server Connection & Index Sync
+
+- **`storage_mode = "relay"`**: uploads client-side `SLG1`-encrypted video segments via resumable chunked upload to `screenlog-server` (`/v1/segments/*`). Token is read solely from the env var named by `server_token_env` (default `SCREENLOG_SERVER_TOKEN`) and never stored in `config.json`.
+- **`server_sync_index` (default `false`)**: **opt-in plaintext OCR index sync** (`POST /v1/index/frames`). When enabled, finalized OCR text, app names, window titles, and pause events are pushed in durable batches with exponential backoff (`2s → 5m`), restart resume, `auth_paused` handling on `401/403`, and idempotent server upserts (video segments remain E2EE encrypted). Because OCR text is sent in **plaintext** to your server, leave this `false` unless you want server Web timeline, multi-device search, and server MCP.
+- **`cloud_relay` OCR privacy boundary**: when `server_sync_index = false`, `cloud_relay` sends `skip_index: true` so the server returns OCR JSON and immediately deletes the temporary image (`retention_hours = 0`) without storing OCR text in `frames` / `frames_fts`. When `server_sync_index = true`, `skip_index` is `false` so OCR results can be indexed immediately alongside batched frame/pause sync.
+- **Retention**: deleting or expiring data on the client only removes **local** copies to protect client disk. Server-side segments, frames, and pause events are retained and pruned independently by `screenlog-server`'s own `retention_days` / `max_disk_bytes` policy.
