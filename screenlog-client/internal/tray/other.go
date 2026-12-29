@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package tray
 
@@ -8,7 +8,7 @@ import (
 )
 
 // ErrUnsupported is returned when a native tray is unavailable on this OS.
-var ErrUnsupported = errors.New("native tray is only implemented for macOS (Windows Shell_NotifyIconW is unverified)")
+var ErrUnsupported = errors.New("native tray is only implemented for macOS and Windows")
 
 type stubController struct{}
 

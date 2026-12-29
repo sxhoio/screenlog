@@ -10,6 +10,7 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -18,8 +19,10 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -35,20 +38,31 @@ import (
 	"screenlog-client/internal/retention"
 	"screenlog-client/internal/storage"
 	"screenlog-client/internal/tray"
+	"screenlog-client/internal/update"
 	"screenlog-client/internal/webui"
 )
 
-const version = "0.3.0"
-
 func main() {
-	if len(os.Args) < 2 {
-		printUsage()
-		os.Exit(2)
+	args := os.Args[1:]
+	// Older macOS releases pass a process serial number to bundle launches.
+	if len(args) > 0 && strings.HasPrefix(args[0], "-psn_") {
+		args = args[1:]
 	}
-	cmd := os.Args[1]
+	if len(args) == 0 {
+		runApp(nil, true)
+		return
+	}
+	cmd := args[0]
 	switch cmd {
 	case "version":
-		fmt.Println("screenlog-client", version)
+		fmt.Println("screenlog-client", update.Version)
+	case update.WatchdogCommand:
+		if len(args) != 2 {
+			os.Exit(2)
+		}
+		if err := update.RunWatchdog(args[1]); err != nil {
+			log.Fatal(err)
+		}
 	case "config":
 		cfg := config.DefaultConfig()
 		printJSON(cfg)
@@ -99,7 +113,7 @@ func main() {
 	case "mcp-http":
 		runMCPHTTP(os.Args[2:])
 	case "run":
-		runApp(os.Args[2:])
+		runApp(args[1:], false)
 	case "serve", "serve-stub":
 		runServe(os.Args[2:])
 	default:
@@ -147,7 +161,7 @@ func openBrowserURL(target string) {
 	case "darwin":
 		cmd = exec.Command("open", target)
 	case "windows":
-		cmd = exec.Command("cmd", "/c", "start", target)
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
 	default:
 		cmd = exec.Command("xdg-open", target)
 	}
@@ -244,7 +258,47 @@ func runServe(args []string) {
 	}
 }
 
-func runApp(args []string) {
+// startFileLog keeps diagnostics of packaged builds, which have no terminal.
+func startFileLog(dir string) {
+	path := filepath.Join(dir, "app.log")
+	if st, err := os.Stat(path); err == nil && st.Size() > 5<<20 {
+		_ = os.Rename(path, path+".1")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	// File first: stderr is invalid in a Windows GUI process.
+	log.SetOutput(io.MultiWriter(f, os.Stderr))
+}
+
+// runningInstance reports whether ScreenLog already serves baseURL.
+func runningInstance(baseURL string) bool {
+	client := http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(baseURL + "/healthz")
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Service string `json:"service"`
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body) == nil && body.Service == "screenlog-client"
+}
+
+// firstLaunch is true exactly once per data directory.
+func firstLaunch(dataDir string) bool {
+	f, err := os.OpenFile(filepath.Join(dataDir, ".welcomed"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
+}
+
+// runApp runs tray, recorder and web UI. bare marks a launch without
+// arguments, i.e. the user opened the installed app.
+func runApp(args []string, bare bool) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "path to config.json")
 	dataDir := fs.String("data-dir", "", "override data directory")
@@ -272,6 +326,21 @@ func runApp(args []string) {
 	if !isLoopbackAddr(listenAddr) {
 		log.Fatalf("refusing to listen on non-loopback address %q", listenAddr)
 	}
+	if bare || update.IsRelease() {
+		startFileLog(cfg.LogsDir())
+	}
+	baseURL := "http://" + listenAddr
+
+	startup := update.BeginStartup(cfg.DataDir)
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		if bare && runningInstance(baseURL) {
+			openBrowserURL(baseURL + "/")
+			return
+		}
+		log.Fatalf("listen %s: %v", listenAddr, err)
+	}
+	defer ln.Close()
 
 	masterKey, err := optionalMasterKey(cfg)
 	if err != nil {
@@ -293,6 +362,8 @@ func runApp(args []string) {
 		rec      *recorder.Recorder
 		recAlive bool
 		trayCtrl tray.Controller
+		updater  *update.Manager
+		autoUpd  atomic.Bool
 		uploader *storage.Uploader
 		syncer   *storage.IndexSyncer
 	)
@@ -362,6 +433,10 @@ func runApp(args []string) {
 			} else {
 				recRef = r
 				rec = r
+				if startup.UserPaused {
+					// Applied before Run so no frame is kept after a restart.
+					r.RestoreUserPause()
+				}
 				if cfg.OCREnabled {
 					if ocrEng, ocrErr := ocr.NewEngine(cfg); ocrErr == nil {
 						q := ocr.NewQueue(ocr.QueueOptions{
@@ -399,7 +474,10 @@ func runApp(args []string) {
 		running := recAlive && rec != nil
 		r := rec
 		mu.Unlock()
-		st := tray.State{Running: running, Autostart: autoEn}
+		st := tray.State{Running: running, Autostart: autoEn, AutostartSupported: autoMgr.Supported(), Version: update.Version}
+		if updater != nil {
+			st.UpdateText = updater.Status()
+		}
 		if running {
 			snap := r.Snapshot()
 			st.Paused = snap.Paused
@@ -437,6 +515,29 @@ func runApp(args []string) {
 		}
 	}
 
+	autoUpd.Store(cfg.AutoUpdate)
+	updater = &update.Manager{
+		Client:  update.NewClient(),
+		DataDir: cfg.DataDir,
+		Args:    os.Args[1:],
+		Enabled: autoUpd.Load,
+		UserPaused: func() bool {
+			mu.Lock()
+			r := rec
+			mu.Unlock()
+			return r != nil && slices.Contains(r.Snapshot().ActiveReasons, contracts.PauseUser)
+		},
+		Restart: stop,
+	}
+	checkUpdate := func() {
+		go func() {
+			if err := updater.Check(ctx, true); err != nil {
+				log.Printf("update: %v", err)
+			}
+			pushTrayState()
+		}()
+	}
+
 	setUserPaused := func(paused bool) error {
 		mu.Lock()
 		r := rec
@@ -460,7 +561,13 @@ func runApp(args []string) {
 		ExecArgs:        execArgs,
 		GetRuntimeState: getRuntime,
 		SetUserPaused:   setUserPaused,
+		GetUpdateState: func() webui.UpdateState {
+			return webui.UpdateState{Version: update.Version, Status: updater.Status()}
+		},
+		CheckUpdate: checkUpdate,
+		Quit:        stop,
 		OnSettingsSaved: func(next config.Config) {
+			autoUpd.Store(next.AutoUpdate)
 			mu.Lock()
 			r := rec
 			mu.Unlock()
@@ -484,10 +591,9 @@ func runApp(args []string) {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	baseURL := "http://" + listenAddr
 	go func() {
-		log.Printf("screenlog-client UI listening on %s (MCP at /mcp)", baseURL)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Printf("screenlog-client %s UI listening on %s (MCP at /mcp)", update.Version, baseURL)
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("http server error: %v", err)
 			stop()
 		}
@@ -499,8 +605,23 @@ func runApp(args []string) {
 		_ = srv.Shutdown(shutCtx)
 	}()
 
+	// An updated version is "ready" once it has stayed up for a few seconds,
+	// or when it shuts down normally before that.
+	ready := sync.OnceFunc(startup.Ready)
+	time.AfterFunc(5*time.Second, ready)
+
+	updateDelay, updateEvery := update.Schedule()
+	go updater.Run(ctx, updateDelay, updateEvery)
+
+	// Opening the installed app shows the UI: always on Windows, and on the
+	// first run elsewhere (macOS has the menu bar icon afterwards).
+	if bare && !startup.Updating && (firstLaunch(cfg.DataDir) || runtime.GOOS == "windows") {
+		openBrowserURL(baseURL + "/")
+	}
+
 	if *headless {
 		<-ctx.Done()
+		ready()
 		return
 	}
 
@@ -544,6 +665,7 @@ func runApp(args []string) {
 			}
 			pushTrayState()
 		},
+		OnCheckUpdate: checkUpdate,
 		OnQuit: func() {
 			stop()
 		},
@@ -553,6 +675,7 @@ func runApp(args []string) {
 		log.Printf("tray exited (%v); continuing headless until Ctrl-C", err)
 		<-ctx.Done()
 	}
+	ready()
 }
 
 func isLoopbackAddr(addr string) bool {

@@ -36,44 +36,46 @@ const (
 // Config holds client runtime settings. Secrets and OAuth client IDs are
 // loaded from environment or OS keychain, never hard-coded in source.
 type Config struct {
-	DataDir           string      `json:"data_dir"`
-	DeviceID          string      `json:"device_id,omitempty"`
-	DisplayID         int         `json:"display_id"`
-	CaptureFPS        float64     `json:"capture_fps"`
-	SegmentSeconds    int         `json:"segment_seconds"`
-	MaxSegmentFrames  int         `json:"max_segment_frames"`
-	FragmentSeconds   int         `json:"fragment_seconds"`
-	MinHammingDist    int         `json:"min_hamming_dist"`
-	Codec             string      `json:"codec"` // "hevc_vt" | "svtav1" | "auto"
-	Quality           int         `json:"quality"`
-	RetentionDays     int         `json:"retention_days"`
-	MaxDiskBytes      int64       `json:"max_disk_bytes"`
-	MinFreeDiskBytes  int64       `json:"min_free_disk_bytes"`
-	EncryptLocal      bool        `json:"encrypt_local"`
-	FFmpegPath        string      `json:"ffmpeg_path,omitempty"`
-	HelperPath        string      `json:"helper_path,omitempty"`
-	OCRMode            OCRMode  `json:"ocr_mode"`
-	OCREnabled         bool     `json:"ocr_enabled"`
-	OCRAutoDetectLang  bool     `json:"ocr_auto_detect_lang"`
-	OCRWorkers         int      `json:"ocr_workers"`
-	OCRQueueSize       int      `json:"ocr_queue_size"`
-	OCRMergeDuplicates bool     `json:"ocr_merge_duplicates"`
-	OCRLanguages       []string `json:"ocr_languages"`
-	ExcludedApps      []string    `json:"excluded_apps"`
-	ExcludedBundleIDs []string    `json:"excluded_bundle_ids,omitempty"`
-	StorageMode       StorageMode `json:"storage_mode"`
-	LocalBackupDir    string      `json:"local_backup_dir,omitempty"`
-	KeyID             string      `json:"key_id,omitempty"`
+	DataDir            string  `json:"data_dir"`
+	DeviceID           string  `json:"device_id,omitempty"`
+	DisplayID          int     `json:"display_id"`
+	CaptureFPS         float64 `json:"capture_fps"`
+	SegmentSeconds     int     `json:"segment_seconds"`
+	MaxSegmentFrames   int     `json:"max_segment_frames"`
+	FragmentSeconds    int     `json:"fragment_seconds"`
+	MinHammingDist     int     `json:"min_hamming_dist"`
+	Codec              string  `json:"codec"` // "hevc_vt" | "svtav1" | "auto"
+	Quality            int     `json:"quality"`
+	RetentionDays      int     `json:"retention_days"`
+	MaxDiskBytes       int64   `json:"max_disk_bytes"`
+	MinFreeDiskBytes   int64   `json:"min_free_disk_bytes"`
+	EncryptLocal       bool    `json:"encrypt_local"`
+	FFmpegPath         string  `json:"ffmpeg_path,omitempty"`
+	HelperPath         string  `json:"helper_path,omitempty"`
+	OCRMode            OCRMode `json:"ocr_mode"`
+	OCREnabled         bool    `json:"ocr_enabled"`
+	OCRAutoDetectLang  bool    `json:"ocr_auto_detect_lang"`
+	OCRWorkers         int     `json:"ocr_workers"`
+	OCRQueueSize       int     `json:"ocr_queue_size"`
+	OCRMergeDuplicates bool    `json:"ocr_merge_duplicates"`
+	// AutoUpdate lets packaged builds install signed releases on their own.
+	AutoUpdate          bool        `json:"auto_update"`
+	OCRLanguages        []string    `json:"ocr_languages"`
+	ExcludedApps        []string    `json:"excluded_apps"`
+	ExcludedBundleIDs   []string    `json:"excluded_bundle_ids,omitempty"`
+	StorageMode         StorageMode `json:"storage_mode"`
+	LocalBackupDir      string      `json:"local_backup_dir,omitempty"`
+	KeyID               string      `json:"key_id,omitempty"`
 	ServerURL           string      `json:"server_url,omitempty"`
 	ServerTokenEnv      string      `json:"server_token_env,omitempty"`
 	ServerSyncIndex     bool        `json:"server_sync_index"` // default false: plaintext OCR stays local unless explicitly enabled
 	ServerPartSizeBytes int64       `json:"server_part_size_bytes,omitempty"`
 	MCPHTTPAddr         string      `json:"mcp_http_addr"` // Must stay 127.0.0.1 loopback.
-	WebUIAddr         string      `json:"webui_addr"`    // Must stay 127.0.0.1 loopback.
-	S3                S3Config    `json:"s3,omitempty"`
-	GDrive            GDriveCfg   `json:"gdrive,omitempty"`
-	EncryptionMode    string      `json:"encryption_mode"` // "e2ee" | "relay_ocr_envelope"
-	UploadRetryMax    time.Duration
+	WebUIAddr           string      `json:"webui_addr"`    // Must stay 127.0.0.1 loopback.
+	S3                  S3Config    `json:"s3,omitempty"`
+	GDrive              GDriveCfg   `json:"gdrive,omitempty"`
+	EncryptionMode      string      `json:"encryption_mode"` // "e2ee" | "relay_ocr_envelope"
+	UploadRetryMax      time.Duration
 }
 
 // S3Config supports Amazon S3, Cloudflare R2, MinIO, and S3-compatible stores.
@@ -118,8 +120,8 @@ func DefaultConfig() Config {
 		RetentionDays:    30,
 		MaxDiskBytes:     20 * 1024 * 1024 * 1024, // 20 GiB default cap
 		MinFreeDiskBytes: 2 * 1024 * 1024 * 1024,  // 2 GiB safety floor
-		OCRMode:            OCRLocalVision,
-		OCREnabled:         true,
+		OCRMode:          OCRLocalVision,
+		OCREnabled:       true,
 		// Disabled by default because VNRecognizeTextRequest.automaticallyDetectsLanguage
 		// can stall >90s on cold start on macOS 27.2.1; explicit multilingual OCRLanguages
 		// starts in <0.3s and processes 1080p frames in ~100-220ms. Users can opt in via
@@ -128,6 +130,7 @@ func DefaultConfig() Config {
 		OCRWorkers:         1,
 		OCRQueueSize:       8,
 		OCRMergeDuplicates: true,
+		AutoUpdate:         true,
 		OCRLanguages:       []string{"zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"},
 		ExcludedApps: []string{
 			"1Password",

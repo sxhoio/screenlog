@@ -147,6 +147,28 @@
           </label>
         </div>
 
+        <div class="field-row">
+          <div>
+            <div class="field-label">自动更新</div>
+            <div class="field-help">启动时及每 6 小时检查一次，仅安装签名校验通过的新版本</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="setAutoUpdate" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="field-row">
+          <div>
+            <div class="field-label" id="versionLabel">版本</div>
+            <div class="field-help" id="updateStatus"></div>
+          </div>
+          <div>
+            <button type="button" class="btn-ghost" id="checkUpdateBtn">检查更新</button>
+            <button type="button" class="btn-ghost" id="quitBtn">退出 ScreenLog</button>
+          </div>
+        </div>
+
         <div class="field-grid">
           <label class="field">
             <span>采集帧率 (FPS)</span>

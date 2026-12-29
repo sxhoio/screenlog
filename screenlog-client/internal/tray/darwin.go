@@ -151,6 +151,8 @@ func (c *DarwinController) sendState(st State) {
 		Reason:     st.PauseReason,
 		Autostart:  st.Autostart,
 		StatusText: FormatStatusText(st),
+		Version:    st.Version,
+		UpdateText: st.UpdateText,
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

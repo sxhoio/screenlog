@@ -9,6 +9,7 @@ type Actions struct {
 	OnOpenSettings    func()
 	OnOpenConfig      func() // kept for backwards compatibility; fallback when OnOpenSettings is nil
 	OnToggleAutostart func()
+	OnCheckUpdate     func()
 	OnQuit            func()
 }
 
@@ -19,6 +20,10 @@ type State struct {
 	PauseReason string `json:"reason,omitempty"`
 	Autostart   bool   `json:"autostart"`
 	StatusText  string `json:"status_text,omitempty"`
+	Version     string `json:"version,omitempty"`
+	UpdateText  string `json:"update_text,omitempty"`
+
+	AutostartSupported bool `json:"autostart_supported"`
 }
 
 // Controller manages the native macOS menu bar or Windows system tray icon.
@@ -73,6 +78,8 @@ type ipcCommand struct {
 	Reason     string `json:"reason,omitempty"`
 	Autostart  bool   `json:"autostart"`
 	StatusText string `json:"status_text,omitempty"`
+	Version    string `json:"version,omitempty"`
+	UpdateText string `json:"update_text,omitempty"`
 }
 
 // ipcEvent is emitted from the native helper process over stdout.
@@ -101,6 +108,10 @@ func dispatchAction(action string, actions Actions) bool {
 	case "toggle_autostart":
 		if actions.OnToggleAutostart != nil {
 			actions.OnToggleAutostart()
+		}
+	case "check_update":
+		if actions.OnCheckUpdate != nil {
+			actions.OnCheckUpdate()
 		}
 	case "quit":
 		if actions.OnQuit != nil {

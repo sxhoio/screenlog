@@ -583,6 +583,9 @@
         ? (data.autostart_path ? `LaunchAgent: ${data.autostart_path}` : "登录系统后自动启动 ScreenLog 菜单栏")
         : "当前平台暂不支持开机自启（Windows 未验证）";
 
+      $("setAutoUpdate").checked = cfg.auto_update !== false;
+      loadUpdateState();
+
       $("setCaptureFPS").value = cfg.capture_fps ?? 1;
       $("setSegmentSeconds").value = cfg.segment_seconds ?? 300;
       $("setCodec").value = cfg.codec || "auto";
@@ -617,6 +620,36 @@
     } catch (err) {
       $("saveStatus").textContent = `加载设置失败: ${err.message}`;
       $("saveStatus").className = "save-status err";
+    }
+  }
+
+  async function loadUpdateState() {
+    try {
+      const data = await api("/api/update");
+      $("versionLabel").textContent = `版本 ${data.version}`;
+      $("updateStatus").textContent = data.status || "";
+    } catch {
+      $("updateStatus").textContent = "当前模式不支持更新";
+    }
+  }
+
+  async function checkUpdate() {
+    try {
+      await api("/api/update/check", { method: "POST" });
+      $("updateStatus").textContent = "正在检查更新…";
+      [2000, 8000, 30000].forEach((ms) => setTimeout(loadUpdateState, ms));
+    } catch (err) {
+      toast(`检查更新失败: ${err.message}`);
+    }
+  }
+
+  async function quitApp() {
+    if (!window.confirm("退出后将停止录制，确定退出 ScreenLog？")) return;
+    try {
+      await api("/api/quit", { method: "POST" });
+      toast("ScreenLog 已退出");
+    } catch (err) {
+      toast(`退出失败: ${err.message}`);
     }
   }
 
@@ -659,6 +692,7 @@
       server_url: $("setServerURL").value.trim(),
       server_token_env: $("setServerTokenEnv").value.trim(),
       server_sync_index: $("setServerSyncIndex").checked,
+      auto_update: $("setAutoUpdate").checked,
       mcp_http_addr: $("setMCPAddr").value.trim(),
     };
     if (!$("setAutostart").disabled) {
@@ -684,6 +718,8 @@
   function bindEvents() {
     window.addEventListener("hashchange", syncViewFromHash);
     $("pauseToggleBtn").addEventListener("click", togglePause);
+    $("checkUpdateBtn").addEventListener("click", checkUpdate);
+    $("quitBtn").addEventListener("click", quitApp);
 
     $("searchForm").addEventListener("submit", (e) => {
       e.preventDefault();

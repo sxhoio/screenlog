@@ -22,3 +22,8 @@ type PermissionStatus struct {
 func CheckScreenPermission(_ context.Context, _ string) (PermissionStatus, error) {
 	return PermissionStatus{}, errors.New("screen capture helper is only implemented on darwin (current: " + runtime.GOOS + ")")
 }
+
+// FindDarwinHelper reports that there is no macOS helper on this platform.
+func FindDarwinHelper(string) (string, error) {
+	return "", errors.New("screen capture helper is only implemented on darwin (current: " + runtime.GOOS + ")")
+}

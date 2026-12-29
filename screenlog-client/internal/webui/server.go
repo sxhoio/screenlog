@@ -37,6 +37,12 @@ type RuntimeState struct {
 	PermissionMissing bool   `json:"permission_missing,omitempty"`
 }
 
+// UpdateState is the running version and the latest updater message.
+type UpdateState struct {
+	Version string `json:"version"`
+	Status  string `json:"status"`
+}
+
 // Options wires storage, recorder control, settings persistence, and frame
 // extraction into the localhost Web UI HTTP handler.
 type Options struct {
@@ -52,6 +58,9 @@ type Options struct {
 	SetUserPaused    func(paused bool) error
 	OnSettingsSaved  func(cfg config.Config)
 	OnAutostartSaved func(enabled bool)
+	GetUpdateState   func() UpdateState
+	CheckUpdate      func()
+	Quit             func()
 }
 
 // Server serves the minimalist ScreenLog timeline, search, and settings UI
@@ -121,6 +130,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	s.mux.HandleFunc("PUT /api/settings", s.guardOrigin(s.handleSaveSettings))
 	s.mux.HandleFunc("POST /api/settings", s.guardOrigin(s.handleSaveSettings))
+	s.mux.HandleFunc("GET /api/update", s.handleUpdateState)
+	s.mux.HandleFunc("POST /api/update/check", s.guardOrigin(s.handleUpdateCheck))
+	s.mux.HandleFunc("POST /api/quit", s.guardOrigin(s.handleQuit))
 
 	sub, err := fs.Sub(staticFS, "static")
 	if err == nil {
@@ -158,6 +170,32 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 		"service": "screenlog-client",
 		"status":  "ok",
 	})
+}
+
+func (s *Server) handleUpdateState(w http.ResponseWriter, _ *http.Request) {
+	if s.opts.GetUpdateState == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "此模式不支持更新"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.opts.GetUpdateState())
+}
+
+func (s *Server) handleUpdateCheck(w http.ResponseWriter, _ *http.Request) {
+	if s.opts.CheckUpdate == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "此模式不支持更新"})
+		return
+	}
+	s.opts.CheckUpdate()
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
+}
+
+func (s *Server) handleQuit(w http.ResponseWriter, _ *http.Request) {
+	if s.opts.Quit == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "此模式不支持退出"})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
+	time.AfterFunc(200*time.Millisecond, s.opts.Quit)
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -448,32 +486,33 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 type settingsPatch struct {
-	CaptureFPS         *float64 `json:"capture_fps"`
-	SegmentSeconds     *int     `json:"segment_seconds"`
-	MinHammingDist     *int     `json:"min_hamming_dist"`
-	Codec              *string  `json:"codec"`
-	Quality            *int     `json:"quality"`
-	RetentionDays      *int     `json:"retention_days"`
-	MaxDiskBytes       *int64   `json:"max_disk_bytes"`
-	EncryptLocal       *bool    `json:"encrypt_local"`
-	OCREnabled         *bool    `json:"ocr_enabled"`
-	OCRMode            *string  `json:"ocr_mode"`
-	OCRAutoDetectLang  *bool    `json:"ocr_auto_detect_lang"`
-	OCRMergeDuplicates *bool    `json:"ocr_merge_duplicates"`
-	OCRLanguages       []string `json:"ocr_languages"`
-	ExcludedApps       []string `json:"excluded_apps"`
-	ExcludedBundleIDs  []string `json:"excluded_bundle_ids"`
-	StorageMode        *string  `json:"storage_mode"`
-	LocalBackupDir     *string  `json:"local_backup_dir"`
-	KeyID              *string  `json:"key_id"`
+	CaptureFPS          *float64 `json:"capture_fps"`
+	SegmentSeconds      *int     `json:"segment_seconds"`
+	MinHammingDist      *int     `json:"min_hamming_dist"`
+	Codec               *string  `json:"codec"`
+	Quality             *int     `json:"quality"`
+	RetentionDays       *int     `json:"retention_days"`
+	MaxDiskBytes        *int64   `json:"max_disk_bytes"`
+	EncryptLocal        *bool    `json:"encrypt_local"`
+	OCREnabled          *bool    `json:"ocr_enabled"`
+	OCRMode             *string  `json:"ocr_mode"`
+	OCRAutoDetectLang   *bool    `json:"ocr_auto_detect_lang"`
+	OCRMergeDuplicates  *bool    `json:"ocr_merge_duplicates"`
+	AutoUpdate          *bool    `json:"auto_update"`
+	OCRLanguages        []string `json:"ocr_languages"`
+	ExcludedApps        []string `json:"excluded_apps"`
+	ExcludedBundleIDs   []string `json:"excluded_bundle_ids"`
+	StorageMode         *string  `json:"storage_mode"`
+	LocalBackupDir      *string  `json:"local_backup_dir"`
+	KeyID               *string  `json:"key_id"`
 	ServerURL           *string  `json:"server_url"`
 	ServerTokenEnv      *string  `json:"server_token_env"`
 	ServerSyncIndex     *bool    `json:"server_sync_index"`
 	ServerPartSizeBytes *int64   `json:"server_part_size_bytes"`
 	MCPHTTPAddr         *string  `json:"mcp_http_addr"`
-	WebUIAddr          *string  `json:"webui_addr"`
-	EncryptionMode     *string  `json:"encryption_mode"`
-	S3                 *struct {
+	WebUIAddr           *string  `json:"webui_addr"`
+	EncryptionMode      *string  `json:"encryption_mode"`
+	S3                  *struct {
 		Endpoint                string `json:"endpoint"`
 		Region                  string `json:"region"`
 		Bucket                  string `json:"bucket"`
@@ -538,6 +577,9 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if patch.OCRMergeDuplicates != nil {
 		next.OCRMergeDuplicates = *patch.OCRMergeDuplicates
+	}
+	if patch.AutoUpdate != nil {
+		next.AutoUpdate = *patch.AutoUpdate
 	}
 	if patch.OCRLanguages != nil {
 		next.OCRLanguages = cleanList(patch.OCRLanguages)

@@ -200,6 +200,12 @@ func (r *Recorder) SetUserPaused(paused bool) {
 	r.NotifyPause(contracts.PauseUser, paused, time.Now())
 }
 
+// RestoreUserPause re-applies a manual pause synchronously. It must be called
+// before Run so that not a single frame is kept while the user expects pause.
+func (r *Recorder) RestoreUserPause() {
+	r.pauses.Set(contracts.PauseUser, true)
+}
+
 // SetPermissionMissing records whether OS screen capture permission is absent.
 func (r *Recorder) SetPermissionMissing(missing bool) {
 	r.mu.Lock()

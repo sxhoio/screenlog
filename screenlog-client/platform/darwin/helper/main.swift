@@ -536,6 +536,10 @@ private final class CaptureDaemon: @unchecked Sendable {
         startControlReader()
 
         hasPermission = CGPreflightScreenCaptureAccess()
+        if !hasPermission && (CommandLine.arguments.first ?? "").contains(".app/Contents/") {
+            // Shows the system prompt once and adds ScreenLog to the settings list.
+            _ = CGRequestScreenCaptureAccess()
+        }
         emitJSON([
             "type": "event",
             "event": "ready",
@@ -808,6 +812,8 @@ private final class TrayController: NSObject, NSMenuDelegate {
     private let openUIItem = NSMenuItem(title: "打开回溯", action: #selector(handleOpenUI), keyEquivalent: "o")
     private let openSettingsItem = NSMenuItem(title: "设置…", action: #selector(handleOpenSettings), keyEquivalent: ",")
     private let autostartItem = NSMenuItem(title: "开机自启", action: #selector(handleToggleAutostart), keyEquivalent: "")
+    private let versionItem = NSMenuItem(title: "版本", action: nil, keyEquivalent: "")
+    private let checkUpdateItem = NSMenuItem(title: "检查更新…", action: #selector(handleCheckUpdate), keyEquivalent: "")
     private let quitItem = NSMenuItem(title: "退出 ScreenLog", action: #selector(handleQuit), keyEquivalent: "q")
 
     private var running = false
@@ -824,6 +830,8 @@ private final class TrayController: NSObject, NSMenuDelegate {
         openSettingsItem.target = self
         autostartItem.target = self
         quitItem.target = self
+        versionItem.isEnabled = false
+        checkUpdateItem.target = self
 
         menu.delegate = self
         menu.addItem(statusHeaderItem)
@@ -833,6 +841,9 @@ private final class TrayController: NSObject, NSMenuDelegate {
         menu.addItem(openSettingsItem)
         menu.addItem(NSMenuItem.separator())
         menu.addItem(autostartItem)
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(versionItem)
+        menu.addItem(checkUpdateItem)
         menu.addItem(NSMenuItem.separator())
         menu.addItem(quitItem)
 
@@ -891,6 +902,13 @@ private final class TrayController: NSObject, NSMenuDelegate {
                         if let p = obj["paused"] as? Bool { self.paused = p }
                         if let a = obj["autostart"] as? Bool { self.autostart = a }
                         let txt = obj["status_text"] as? String
+                        if let version = obj["version"] as? String {
+                            var title = "版本 " + version
+                            if let update = obj["update_text"] as? String, !update.isEmpty {
+                                title += " · " + update
+                            }
+                            self.versionItem.title = title
+                        }
                         self.applyIconAndLabels(statusText: txt)
                     case "quit":
                         NSApplication.shared.terminate(nil)
@@ -920,6 +938,10 @@ private final class TrayController: NSObject, NSMenuDelegate {
 
     @objc private func handleToggleAutostart() {
         emitJSON(["event": "action", "action": "toggle_autostart"])
+    }
+
+    @objc private func handleCheckUpdate() {
+        emitJSON(["event": "action", "action": "check_update"])
     }
 
     @objc private func handleQuit() {
